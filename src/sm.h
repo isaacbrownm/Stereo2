@@ -325,6 +325,7 @@ void vert_color(int vi, V3 c);
 // metres (<= 0: the file's own units), its front (+z in the file) toward the viewer, turned by rot_y about y.
 // mat_override >= 0: that material for all of it.  Returns its triangles, or -1 with the reason in err.
 int import_model(const char *path, V3 base, float size, float rot_y, int mat_override, char *err, int errn);
+int model_measure(const char *path, int n, const float *turns, float *w, float *d, float *h);   // extents per turn
 // a whole scene file as the world (import.c reads and adds it, world.c stages it)
 int world_read(const char *path, int mat_override, char *err, int errn);   // triangles, or -1
 int world_ntri(void);

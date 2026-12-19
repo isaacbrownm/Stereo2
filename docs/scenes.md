@@ -87,6 +87,42 @@ These span the whole repeat and join with their copies into one continuous struc
 | `fence` | `z=`, `height=`, `posts=` |
 | `ivy` | `at=x,y,z`, `width=`, `height=` |
 
+## One thing, shown
+
+```
+show file=helmet.glb
+```
+
+`show FILE` is a whole scene in one line: one model, presented in a studio.
+
+- **Turn.** It is measured at 17 turns within 40 degrees of its front and turned to the one where it is tallest for
+  its width (a copy is at most one repeat wide), with the front preferred.
+- **Placement.** It keeps its own size (`size=` to set it) and stands at the depth where it just fills 85% of its
+  repeat.
+- **Camera.** The camera height and lens shift are solved together: the middle of the thing sits on the middle row,
+  and the floor at the bottom edge is not much nearer than the thing (the camera never looks down more steeply than
+  about 14 degrees).
+- **Studio.** A seamless sweep, from floor to wall, stands far enough behind to read clearly in depth. It has a fine
+  mottled surface sized to the thing, so the eyes have something to lock on. Unless the scene names a look, the
+  studio look adds a soft key light from the front left and the sky as fill.
+
+| key | |
+|---|---|
+| `file=` | the model (.gltf, .glb or .obj) |
+| `turn=` | its turn in degrees (leave it out to have it found) |
+| `size=` | its largest dimension in metres (default: its own) |
+| `backdrop=` | the sweep's material (any material name), or `none` |
+| `material=` | one material for all of it, replacing the file's own |
+
+Fusion score at 960x540 draft, studio against a meadow with the model at 6 m:
+
+| model | meadow | studio |
+|---|---|---|
+| DamagedHelmet | 96 | 99 |
+| FlightHelmet | – | 98 |
+| ToyCar | – | 99 |
+| CesiumMan | – | 98 |
+
 ## A whole world
 
 ```

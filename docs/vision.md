@@ -81,7 +81,8 @@ stereogram, and none of them closes the loop with a machine that fuses the resul
 | Twin averaging across one object's copies when their separations agree within half a pixel (water, fine foliage) | built |
 | Drift: exposure, warmth and saturation changing across copies, eased to steps that still fuse | built |
 | World mode: any scene file used whole and unchanged, staged automatically (where to stand and face), cut into its repeat along surfaces both eyes see the same way | built; Sponza unchanged scores 88–92 |
-| Studio staging of single imported models; Cornsweet depth edges; cross-eyed mode; agent schema | next, in that order |
+| `show`: one model in a studio, turned, sized, framed and lit automatically | built; fusion 98–99 on the glTF samples tried |
+| Cornsweet depth edges; cross-eyed mode; a machine-readable scene schema; stories told across the copies | next |
 
 ### The director, measured
 

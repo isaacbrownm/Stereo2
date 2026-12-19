@@ -77,6 +77,7 @@ static const Preset PRE[] = {
     {"yellow petals", PAT_PETAL, 0xf5cf3a, 0xc07a1a, 0xffe080, 0.6f, 0, 0.1f, 1, 0.4f, 0.2f, 0},
     {"red petals", PAT_PETAL, 0xc8202a, 0x2a1a10, 0xff6040, 0.6f, 0, 0.1f, 1, 0.4f, 0.2f, 0},
     {"blue petals", PAT_PETAL, 0x5a78d8, 0xf0e060, 0x90b0ff, 0.6f, 0, 0.1f, 1, 0.4f, 0.2f, 0},
+    {"backdrop", PAT_ROCK, 0x8a857c, 0x4b5058, 0x4b5058, 0.95f, 0, 0.25f, 0.8f, 0, 0, 0},
     {"paper", PAT_PAPER, 0xf0e2c0, 0xd8c098, 0xffffff, 0.8f, 0, 0.2f, 0.2f, 0.6f, 0, 0},
     {"lantern", PAT_PAPER, 0xffd8a0, 0xff9a40, 0xffffff, 0.8f, 0, 0.1f, 0.2f, 0.6f, 0, 0},
     {"flame", PAT_FLAME, 0xffb050, 0xff7020, 0xffe0a0, 1, 0, 0, 1, 0, 0, 0},

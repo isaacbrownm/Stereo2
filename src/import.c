@@ -1415,6 +1415,25 @@ int import_model(const char *path, V3 base, float size, float rot_y, int mat_ove
     return n;
 }
 
+// the model's extent at each of n turns (radians): width, depth and height, in the file's units; -1 if unreadable
+int model_measure(const char *path, int n, const float *turns, float *w, float *d, float *h) {
+    char err[256];
+    Model M;
+    if (model_read(&M, path, -1, err, sizeof err) < 0) return -1;
+    for (int k = 0; k < n; k++) {
+        Xf X = xf_trs(vs(0), turns[k], 1);
+        V3 mn = vs(1e30f), mx = vs(-1e30f);
+        for (int i = 0; i < M.nt * 3; i += 1) {
+            V3 p = xf_p(&X, M.v[M.t[i]].p);
+            mn = v3(fminf(mn.x, p.x), fminf(mn.y, p.y), fminf(mn.z, p.z));
+            mx = v3(fmaxf(mx.x, p.x), fmaxf(mx.y, p.y), fmaxf(mx.z, p.z));
+        }
+        w[k] = mx.x - mn.x; d[k] = mx.z - mn.z; h[k] = mx.y - mn.y;
+    }
+    model_free(&M);
+    return 0;
+}
+
 // ------------------------------------------------------------------------------------------------- a whole world
 // A scene file used whole (an interior, a city, a landscape): read once, looked at by the stager (world.c) to choose
 // where the camera stands and how deep the picture must reach, then cut at the near plane and joined across the repeat.

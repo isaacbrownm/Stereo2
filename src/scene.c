@@ -211,7 +211,11 @@ static void mood(const char *m) {
         S->glow = 0.4f; S->night = 1; S->tint = v3(0.8f, 0.88f, 1.3f);
         F->density = 0.0015f; F->color = v3(0.8f, 0.85f, 1.0f); K->bloom = 0.1f; K->saturation = 1.15f; K->lamps = 0.2f;
         K->exposure = -1.0f; K->punch = 0.9f;
-    } else say("error", "line %d: no look \"%s\" (day, golden, sunset, dusk, night, mist, storybook); golden used", LINE_NO, m);
+    } else if (!strcasecmp(m, "studio")) {
+        // a soft key from the front left, the sky as fill, no haze: for showing one thing
+        S->sun_dir = sun_from(-40, 42); S->clouds = 0; S->cloud_cover = 0; S->turbidity = 6; S->tint = v3(1.0f, 0.98f, 0.95f);
+        F->density = 0; F->shafts = 0; K->punch = 0.6f; K->bloom = 0.03f; S->sun_size = 0.05f;
+    } else say("error", "line %d: no look \"%s\" (day, golden, sunset, dusk, night, mist, storybook, studio); golden used", LINE_NO, m);
 }
 
 static void quality(const char *q) {
@@ -513,6 +517,59 @@ static void fireflies(Line *L) {
     say("note", "line %d: %d fireflies", L->line, n);
 }
 
+// ------------------------------------------------------------------------------------------------- the studio
+static struct { int on, line; char path[1200]; float turn, size, w, d, h, zc, zfloor; } SHOW;
+
+// a seamless sweep: the floor from near the camera, curving up into a wall behind the thing; joined across the repeat
+static void studio_sweep(float z_start, float z_wall, float height, int mat) {
+    float R = fminf(0.45f * (z_wall - SHOW.zc - SHOW.d / 2), 0.3f * height);
+    R = fmaxf(R, 0.02f);
+    enum { NP = 64 };
+    V3 prof[NP + 1], nrm[NP + 1];
+    int np = 0;
+    // floor (8 pieces), the curve (24), the wall (8)
+    for (int i = 0; i <= 8; i++) { float t = i / 8.0f; prof[np] = v3(0, 0, z_start + (z_wall - R - z_start) * t); nrm[np++] = v3(0, 1, 0); }
+    for (int i = 1; i <= 24; i++) {
+        float a = (PI / 2) * i / 24;
+        prof[np] = v3(0, R - R * cosf(a), z_wall - R + R * sinf(a)); nrm[np++] = v3(0, cosf(a), -sinf(a));
+    }
+    for (int i = 1; i <= 8; i++) { float t = i / 8.0f; prof[np] = v3(0, R + (height - R) * t, z_wall); nrm[np++] = v3(0, 0, -1); }
+    mb_begin_object("studio", OBJ_JOIN);
+    mb_material(mat);
+    int prev[2] = {-1, -1};
+    for (int i = 0; i < np; i++) {
+        float half = 0.65f * period_m(fmaxf(prof[i].z, SC.st.z0 + 0.05f)) + 0.05f;
+        int a = mb_vert(v3(-half, prof[i].y, prof[i].z), nrm[i], 0, 0), b = mb_vert(v3(half, prof[i].y, prof[i].z), nrm[i], 0, 0);
+        if (prev[0] >= 0) { mb_tri(prev[0], prev[1], b); mb_tri(prev[0], b, a); }
+        prev[0] = a; prev[1] = b;
+    }
+    mb_end_object();
+}
+
+static void show_line(Line *L) {
+    get(L, "file"); get(L, "turn"); get(L, "size"); get(L, "backdrop");
+    if (!SHOW.on || L->line != SHOW.line) return;
+    char err[256] = "";
+    int mo = get(L, "material") || get(L, "color") || get(L, "colour") ? getmat(L, "plastic") : -1;
+    MB_GROUP = SC.dir.ngroup++;
+    int n = import_model(SHOW.path, v3(0, 0, SHOW.zc), SHOW.size, SHOW.turn, mo, err, sizeof err);
+    MB_GROUP = -1;
+    if (n < 0) { say("error", "line %d: %s", L->line, err); return; }
+    const char *bd = get(L, "backdrop");
+    if (bd && !strcasecmp(bd, "none")) return;
+    // the wall far enough behind to stand apart in depth, tall enough to fill the picture's top
+    float zf = SHOW.zc - SHOW.d / 2, zw = fmaxf(SHOW.zc + SHOW.d * 1.5f, 2.2f * zf);
+    float top = SC.st.cam_h + zw * SC.st.hrow / SC.st.f;
+    int m = bd ? mat_find(bd) : -1;
+    if (m < 0) m = mat_find("backdrop");
+    {   // its pattern sized to the thing shown (a toy car and a statue get the same canvas, relative to them)
+        Material bm = SC.mat[m];
+        bm.scale = 0.1f * fmaxf(SHOW.h, SHOW.w);
+        m = mat_add(&bm);
+    }
+    studio_sweep(SHOW.zfloor, zw, 1.3f * fmaxf(top, SHOW.h * 1.5f), m);
+}
+
 static void pass2(Line *L) {
     const char *w = L->word;
     LINE_NO = L->line;
@@ -610,6 +667,7 @@ static void pass2(Line *L) {
     else if (!strcmp(w, "lantern")) place(L, p_lantern);
     else if (!strcmp(w, "lamp")) place(L, p_lamp);
     else if (!strcmp(w, "model")) place(L, p_model);
+    else if (!strcmp(w, "show")) show_line(L);
     else if (!strcmp(w, "world")) { get(L, "file"); get(L, "eye"); get(L, "face"); get(L, "scale"); get(L, "view"); get(L, "material"); get(L, "color"); get(L, "colour"); }
     else if (!strcmp(w, "sphere") || !strcmp(w, "box") || !strcmp(w, "cylinder") || !strcmp(w, "cone")) place(L, p_shape);
     else if (!strcmp(w, "wall")) {
@@ -680,7 +738,13 @@ int scene_load(const char *path, int W, int H, int quality_override, int *spp_ou
     for (int i = 0; i < nl; i++) { LINE_NO = lines[i].line; pass1(&lines[i]); }
     if (W > 0 && H > 0) { ST.W = W; ST.H = H; }
     if (quality_override >= 0) ST.spp = quality_override == 0 ? 8 : quality_override == 1 ? 32 : 128;
-    // the look first (later lines change it)
+    // the look first (later lines change it); a thing shown alone gets the studio unless a look is named
+    {
+        int has_look = 0, has_show = 0;
+        for (int i = 0; i < nl; i++) { has_look |= !strcmp(lines[i].word, "look") || !strcmp(lines[i].word, "mood"); has_show |= !strcmp(lines[i].word, "show"); }
+        if (has_show && !has_look) mood("studio");
+    }
+    SHOW.on = 0;
     for (int i = 0; i < nl; i++)
         if (!strcmp(lines[i].word, "look") || !strcmp(lines[i].word, "mood")) { LINE_NO = lines[i].line; if (lines[i].nplain) mood(lines[i].plain[0]); }
     ST.W = ST.W < 64 ? 64 : ST.W > 16384 ? 16384 : ST.W;
@@ -731,6 +795,61 @@ int scene_load(const char *path, int W, int H, int quality_override, int *spp_ou
             if (WS.znear < 1)
                 say("warning", "line %d: the view meets something %.1f m away: it is cut away nearer than %.1f m and the rest is cramped; stand further back or face elsewhere",
                     L->line, WS.znear, 0.75f * WS.znear);
+        }
+    // one thing shown in a studio: measured and turned first, then placed at its own size where it just fits its
+    // repeat, with the camera and its lens shift chosen so it sits in the middle of the picture and the floor in
+    // front of it is not much nearer than it
+    for (int i = 0; i < nl && !world && !SHOW.on; i++)
+        if (!strcmp(lines[i].word, "show")) {
+            Line *L = &lines[i];
+            LINE_NO = L->line;
+            const char *f = get(L, "file");
+            if (!f && L->nplain) f = L->plain[0];
+            if (!f) { say("error", "line %d: show needs file=path (a .gltf, .glb or .obj)", L->line); break; }
+            if (f[0] == '/') snprintf(SHOW.path, sizeof SHOW.path, "%s", f); else snprintf(SHOW.path, sizeof SHOW.path, "%s%s", FILE_DIR, f);
+            enum { NT = 17 };
+            float tu[NT], w[NT], d[NT], h[NT];
+            int given = get(L, "turn") != 0, nt = given ? 1 : NT;
+            for (int k = 0; k < nt; k++) tu[k] = given ? getf(L, "turn", 0) * PI / 180 : (-40 + 80.0f * k / (NT - 1)) * PI / 180;
+            if (model_measure(SHOW.path, nt, tu, w, d, h) < 0) { say("error", "line %d: cannot read the model '%s'", L->line, SHOW.path); break; }
+            // the turn: as tall for its width as it gets (a copy is at most a repeat wide), the front preferred
+            int b = 0;
+            float bs = -1;
+            for (int k = 0; k < nt; k++) {
+                float sc = h[k] / fmaxf(w[k], 1e-6f) * (1 - 0.15f * fabsf(tu[k]) / (40 * PI / 180));
+                if (sc > bs) { bs = sc; b = k; }
+            }
+            float big = fmaxf(w[b], fmaxf(d[b], h[b])), sz = getf(L, "size", 0);
+            float sc = sz > 0 ? sz / big : 1;
+            SHOW.on = 1; SHOW.line = L->line; SHOW.turn = tu[b]; SHOW.size = sz;
+            SHOW.w = w[b] * sc; SHOW.d = d[b] * sc; SHOW.h = h[b] * sc;
+            float k = ST.period * ST.W / fpx;
+            // at its front, a repeat is 0.8 k z wide (z0 a fifth of the nearest depth): the thing takes 85% of it, and
+            // no more than 80% of the picture's height
+            float zf = fmaxf(SHOW.w / (0.68f * k), fpx * SHOW.h / (0.8f * ST.H));
+            zf = fmaxf(zf, 0.3f);
+            SHOW.zc = zf + SHOW.d / 2;
+            // camera height c and horizon row r: the middle of the thing on the middle row, the floor at the bottom edge
+            // at 0.8 of its front: r = H/2 + a (h/2 - c), H - r = b c
+            int cam_given = 0;
+            for (int j = 0; j < nl; j++) if (!strcmp(lines[j].word, "camera") && (get(&lines[j], "height") || get(&lines[j], "horizon"))) cam_given = 1;
+            if (!cam_given) {
+                float a = fpx / SHOW.zc, bb = fpx / (0.8f * zf);
+                float c = (ST.H * 0.5f - a * SHOW.h * 0.5f) / (bb - a);
+                float r = ST.H - bb * c;
+                if (r < -0.25f * ST.H) { r = -0.25f * ST.H; c = SHOW.h * 0.5f - (r - ST.H * 0.5f) / a; }
+                // never looking down on it steeper than about 14 degrees (the floor then shares the depth budget)
+                if (c > SHOW.h * 0.5f + 0.25f * SHOW.zc) { c = SHOW.h * 0.5f + 0.25f * SHOW.zc; r = ST.H * 0.5f + a * (SHOW.h * 0.5f - c); }
+                c = fmaxf(c, 0.05f * SHOW.h);
+                ST.cam_h = c; ST.horizon = r / ST.H;
+                SC.st.cam_h = c;
+            }
+            float zground_s = ST.cam_h * fpx / fmaxf(ST.H - ST.horizon * ST.H, 1);
+            SHOW.zfloor = fmaxf(fminf(zground_s, zf) * 0.98f, 0.05f);
+            ST.zthing = fminf(ST.zthing, fminf(zf, SHOW.zfloor));
+            ST.ground = 0;
+            say("note", "line %d: shown turned %.0f deg, %.2f x %.2f x %.2f m (w x h x d), its front at %.1f m (where it just fits its repeat); the camera %.2f m up, the horizon at %.0f%% of the height",
+                L->line, SHOW.turn * 180 / PI, SHOW.w, SHOW.h, SHOW.d, zf, ST.cam_h, 100 * ST.horizon);
         }
     float znear = ST.znear > 0 ? ST.znear : fminf(zground, ST.zthing);
     if (znear > 1e8f) znear = 5;

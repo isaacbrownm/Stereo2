@@ -1,0 +1,4 @@
+# One imported model shown in a studio, in one line: turned to its best side, placed where it just fills its repeat,
+# framed and lit. Any glTF, GLB or OBJ file works; this one is from the Khronos glTF sample models
+# (github.com/KhronosGroup/glTF-Sample-Models, 2.0/DamagedHelmet/glTF-Binary). Put it beside this file.
+show file=DamagedHelmet.glb
