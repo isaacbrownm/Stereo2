@@ -35,12 +35,14 @@ You don't need to repeat anything yourself: `x` runs over a single repeat. To ha
 | `picture W H` | `width=`, `height=` | picture size in pixels (default 1920 1080) |
 | `quality Q` | `draft`, `good`, `best` or a number | samples per pixel: 8, 32, 128 |
 | `camera` | `height=` (1.6), `fov=` (50°), `horizon=` (0.42 of the way down) | the eye |
-| `stereo` | `period=` (1/7.5 of the width), `depth=` (0.8), `near=` | the repeat at infinity; the near/far separation ratio (smaller = deeper); the nearest depth that must fuse (default: where the ground leaves the bottom edge, or the nearest thing) |
+| `stereo` | `period=` (the widest that stays under the eyes' spacing on the display, at most 1/7.5 of the width), `depth=` (0.8), `near=`, `allocate=` (0.75), `round=` (1), `round_max=` (5), `director=off` | the repeat at infinity; the near/far separation ratio (smaller = deeper); the nearest depth that must fuse (default: where the ground leaves the bottom edge, or the nearest thing); the depth director (below) |
+| `display` | `width=` (53cm), `diagonal=` (e.g. `27in`, a 16:9 screen the picture fills), `distance=` (60cm), `eyes=` (63mm) | where the picture will be seen. The repeat at infinity is kept 8% under the eyes' spacing there, so the eyes never have to turn outward; the report gives every separation in millimetres. |
+| `drift` | `exposure=a,b` (stops), `warmth=a,b`, `saturation=a,b`, `spot=` (stops), `spot_width=` (copies) | the grade changes across the picture, from its left end (a) to its right (b), and a pool of light on the middle copies. Neighbouring copies stay close enough to fuse (at most a quarter stop, 0.15 of warmth, 12% of saturation apart); a larger change is eased and reported. |
 | `look NAME` | `day`, `golden`, `sunset`, `dusk`, `night`, `mist`, `storybook` | a complete light, sky, fog and grade. Later lines adjust it. |
 | `sun` | `azimuth=` (° from straight ahead, clockwise), `elevation=` (°), `strength=`, `color=` | the sun (the moon at night). An azimuth of 180 puts it behind the scene, facing you. |
 | `sky` | `clouds=`, `cover=`, `cloud_band=`, `cloud_color=`, `stars=`, `milky=`, `moon=`, `moon_at=u,elevation`, `moon_size=` (°), `sun_disc=`, `glow=`, `haze=` (turbidity), `tint=` | the sky dome and its volumetric clouds |
 | `fog` / `air` | `haze=` (per mille per metre), `height=`, `mist=` (%), `mist_height=`, `shafts=`, `glow=`, `color=` | aerial perspective, ground mist and god rays |
-| `grade` | `exposure=` (stops), `contrast=`, `saturation=`, `warmth=`, `bloom=`, `punch=`, `lamps=`, `lift=`, `gain=` | the camera's response. `lamps` scales every emitter, such as windows, lanterns and fireflies. |
+| `grade` | `exposure=` (stops), `contrast=`, `saturation=`, `warmth=`, `bloom=`, `punch=`, `lamps=`, `lift=`, `gain=`, `grain=` | the camera's response. `lamps` scales every emitter, such as windows, lanterns and fireflies. `grain` (default 1, 0 for none) is the fusion grain: where the finished picture is too flat for the eyes to lock on (smooth bark in shade, haze, a clear sky, a plain model), a fine grain of about 3 grey levels is laid on, fixed to the surface so every copy carries the same grain at the same depth. It lifts the share of the picture that fuses from about 75% to about 90% on the examples. |
 | `exposure N` | | the same as `grade exposure=N` |
 
 ## Land and water
@@ -67,7 +69,12 @@ Every thing takes `at=`, `seed=`, `count=`, `turn=` (degrees), `fit=keep` and `n
 | `sphere`, `box`, `cylinder`, `cone` | `radius=`, `size=` (one or three numbers), `height=`, `material=`, `color=` |
 | `model FILE` | `file=` (.gltf, .glb or .obj, relative to the scene), `size=` (largest dimension in metres), `material=` (replaces the file's own) |
 
-A model keeps its own materials and textures (PNG). It is turned to face the camera and stood on the ground.
+A model comes in as its file means it, with its own materials: turned to face the camera and stood on the ground. An OBJ has no up axis; one made Z-up (common for scans) lies on its back.
+
+- **Images:** PNG, JPEG (baseline and progressive), BMP and TGA, embedded or beside the file. Images over 2048 px are halved to fit; all are mip-mapped, so a small or distant model is seen filtered, not flickering.
+- **glTF materials:** base colour (factor, image, alpha), metal-roughness, tangent-space normal maps (the file's tangents, or tangents made from the texture coordinates), emission (with `KHR_materials_emissive_strength`), occlusion (half strength: the path tracer finds the rest), vertex colours (`COLOR_0`), `alphaMode` MASK (its `alphaCutoff`) and BLEND (as coverage: dithered finely, so that the right share of light passes and every copy matches), samplers (repeat, clamp, mirror, nearest) and `KHR_texture_transform`. Transmission (`KHR_materials_transmission`, at least a half) is the engine's clear glass, tinted by its base colour and image and by `KHR_materials_volume`'s attenuation; also `KHR_materials_ior`, `_sheen`, `_clearcoat` (as a glossier surface) and the old `_pbrSpecularGlossiness`. Meshes may be quantized (`KHR_mesh_quantization`).
+- **OBJ materials (.mtl):** `Kd`, `Ks`/`Ns` (as roughness), `Ke`, `d`/`Tr` (below a half: glass), `Ni`; the images `map_Kd`, `map_d` (cut-outs), `norm`, `map_Bump`/`bump` (a normal map, or heights made into one), `map_Ke`, and the PBR extension `Pr`, `Pm`, `map_Pr`, `map_Pm`, `Pc`; map options `-s`, `-o`, `-clamp`, `-bm`; vertex colours (`v x y z r g b`).
+- **Left out, and said in the report:** WebP and KTX2 images, Draco and meshopt compression, animation (a skinned model stands in its bind pose; morph targets show the base shape), lights and cameras in the file, a second set of texture coordinates (an image on it is left out), and material features the engine has no answer for (iridescence, anisotropy, specular, dispersion). Every model's report lines say how many images it used and which maps.
 
 ## Structures
 
@@ -106,3 +113,29 @@ stone, rock, granite, cobble, mossy stone, brick, plaster, wood, planks, bark, b
 - **Leave air around the subject.** One tree that takes half the repeat reads better than one that fills it.
 - **Light from the side or behind.** Rim light and long shadows (`look golden`, `sun azimuth=150`) give every copy a strong silhouette.
 - **Check the report.** Every "fixed" line is something the engine changed so the picture would fuse. Follow its advice to keep your sizes.
+
+## The depth director
+
+A stereogram has a fixed depth budget: from the near limit to infinity. Plain perspective spends half of it on the
+first doubling of depth, and leaves everything in the middle distance as flat cardboard a pixel or two apart. The
+director reshapes the depth the picture holds without changing what it shows. Every point keeps its place in its
+repeat and its row, and light is still computed in the scene as built:
+
+- **Allocation** (`stereo allocate=`, 0 to 1). The budget is shared out to the depths where the picture shows a
+  step, where one thing stands in front of another. It maximises the sum of the logs of all those steps, so steps
+  too small to read gain first. Depths with nothing in them are closed up. Nothing can change order.
+- **Roundness** (`stereo round=`, `round_max=`). Each placed thing (a tree, a house, a model) is given the relief
+  it would have if seen for real at the viewing distance, times `round`. It turns about its own outline, its foot
+  stays planted on the ground, and its outline never passes behind what is seen behind it. The report says, for each
+  thing, its relief before and after and what limited it.
+
+`stereo director=off` turns both off.
+
+## For programs and agents
+
+- `--set "LINE"` adds a scene line after the file's (repeatable): `--set "stereo round=2" --set "drift spot=0.5"`.
+- `--preview` renders a quick look at 2 samples per pixel.
+- Every render writes `NAME_report.json`: the fit, the display in millimetres, what the director did to each thing,
+  and every line of the report with its kind (`note`, `fixed`, `warning`, `error`).
+- `NAME_sep.pfm` holds the separation of every pixel as a float, to check the picture against
+  (see [check.md](check.md)).

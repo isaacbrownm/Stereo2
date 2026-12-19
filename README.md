@@ -13,8 +13,9 @@ forest species=tall_pine from=40 to=90
 
 ```
 make
-./stereomaker examples/golden_bridge.sm            # -> golden_bridge.png, golden_bridge_depth.png, golden_bridge_report.txt
+./stereomaker examples/golden_bridge.sm            # -> golden_bridge.png, _depth.png, _sep.pfm, _report.txt/.json
 ./stereomaker examples/night_village.sm --size 3840x2160 --quality best
+./stereocheck golden_bridge.png --sep golden_bridge_sep.pfm   # how well does it fuse?
 ```
 
 ## Gallery
@@ -45,8 +46,13 @@ Relax your eyes and look through the screen. Each picture is 1920×1080, rendere
   - Procedural houses in five styles.
   - Stone walls, arched bridges, fences, lanterns and ivy.
   - Terrain with hills, terraces and shores.
-- **Import** glTF, GLB and OBJ models with their PNG textures: `model file=statue.glb at=0,8 size=2`.
-- **Outputs.** Besides the picture, each render writes the depth map it holds (`NAME_depth.png`) and a report on the stereo fit and every line the engine fixed.
+- **Import** glTF, GLB and OBJ models unchanged, with their PBR materials (PNG and JPEG images, normal, metal-roughness, emission and occlusion maps, cut-outs, glass): `model file=statue.glb at=0,8 size=2`.
+- **A depth director.** Eye rays see a gently warped copy of the scene, while light is still computed in the true one. The depth budget goes where the picture has edges to show it: a proportional-fairness optimum over every occlusion step the picture holds. Each object is rounded to a target relief, held planted where it touches the ground and kept inside its outline. On the examples, depth steps under 1 px drop by a fifth to a quarter. `stereo allocate= round= round_max= director=off`.
+- **Sized for the screen it is seen on.** `display width= distance= eyes=` (or `diagonal=`) sets a physical display. The repeat is chosen so that infinity never asks the eyes to diverge (0.92 of the eye distance), and the report warns when a forced `period=` would.
+- **Fusion grain.** Where the finished picture is too flat to lock on, a fine grain is fixed to the surfaces, the same in every copy, at the depth of each. On the five examples, the share that fuses rises from about 77% to about 91%.
+- **A machine eye that checks every picture.** `stereocheck` fuses a stereogram blind: census matching, 8-way semi-global matching and a two-way consistency check. It reports what reads, what is flat, ambiguous or unmatched, and where. Every render runs it on itself and writes the fusion score into the report ([docs/check.md](docs/check.md)).
+- **Driven by programs.** `NAME_report.json` holds the stereo fit, the display and divergence, each object's depth and roundness, the self-check, every fixed or unread line and the output files. `NAME_sep.pfm` holds the separation of every pixel. Use `--set "LINE"` to change a scene without editing it, `--preview` for a quick look, and `--no-check` to skip the self-check.
+- **Outputs.** Besides the picture, each render writes the depth map it holds (`NAME_depth.png`, `NAME_sep.pfm`) and a report on the stereo fit and every line the engine fixed (`NAME_report.txt`, `NAME_report.json`).
 
 ## The scene language
 
@@ -62,8 +68,8 @@ See [docs/scenes.md](docs/scenes.md) for every word and key. The [examples](exam
 
 ## Viewing
 
-Hold the picture close and look through it, as if at something far behind the screen. Let two neighbouring copies drift together until they lock, then slowly move back. A 27" screen at arm's length works well at 1920×1080.
+Hold the picture close and look through it, as if at something far behind the screen. Let two neighbouring copies drift together until they lock, then slowly move back. The repeat is fitted to a 24" screen seen from 60 cm. For another screen, say so (`display diagonal=27in distance=70cm`), so infinity stays comfortable.
 
 ## Building
 
-You need gcc (or clang) with OpenMP, zlib, and an AVX2 CPU. `make` builds `./stereomaker`. The programs in `tests/` are development checks (the shear-trace core against brute force, the importer, the asset libraries); the comment at the top of each says what it checks.
+You need gcc (or clang) with OpenMP, zlib, and an AVX2 CPU. `make` builds `./stereomaker` and `./stereocheck`. The programs in `tests/` are development checks (the shear-trace core against brute force, the importer, the asset libraries); the comment at the top of each says what it checks.

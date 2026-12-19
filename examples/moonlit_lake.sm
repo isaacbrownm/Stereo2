@@ -3,7 +3,6 @@ picture 1920 1080
 quality good
 look night
 camera height=3 horizon=0.45
-stereo period=1/6
 sky moon=1 stars=1 milky=0.7 clouds=0.3
 
 water level=-0.15 from=16 to=120

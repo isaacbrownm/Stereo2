@@ -11,7 +11,7 @@
 // is the canonical point b the same as a (to within the size of a pixel at its depth)?
 static inline int same_point(const float *a, const float *b, int ida, int idb) {
     if (ida != idb) return 0;
-    if (ida == ID_SKY) {                   // sky: phase and elevation
+    if (ida == ID_SKY || (ida == ID_WATER && a[2] >= 1e5f)) {   // sky, or its reflection: phase and elevation
         float du = a[0] - b[0];
         du -= roundf(du);
         return fabsf(du) * SC.st.period_px < 1.5f && fabsf(a[1] - b[1]) * SC.st.f < 1.5f;
@@ -32,6 +32,7 @@ void post_twins(Frame *fr) {
         const int *id = fr->id + (size_t)y * W;
         for (int x = 0; x < W; x++) {
             const float *c0 = can + x * 3;
+            const float s0 = sep[x];
             V3 acc = v3(rgb[x * 3], rgb[x * 3 + 1], rgb[x * 3 + 2]);
             float wsum = 1;
             for (int dir = -1; dir <= 1; dir += 2) {
@@ -44,8 +45,10 @@ void post_twins(Frame *fr) {
                     float xt = xp + dir * s;
                     int a = (int)floorf(xt), b = a + 1;
                     float t = xt - a;
-                    int oka = a >= 0 && a < W && same_point(c0, can + a * 3, id[x], id[a]);
-                    int okb = b >= 0 && b < W && same_point(c0, can + b * 3, id[x], id[b]);
+                    // the same point, or the same thing at the same separation: thin geometry (blades, reeds) is met by
+                    // different samples in each copy, and its twins must still be made alike for the eyes to fuse it
+                    int oka = a >= 0 && a < W && (same_point(c0, can + a * 3, id[x], id[a]) || (id[x] == id[a] && fabsf(sep[a] - s0) < 0.5f));
+                    int okb = b >= 0 && b < W && (same_point(c0, can + b * 3, id[x], id[b]) || (id[x] == id[b] && fabsf(sep[b] - s0) < 0.5f));
                     V3 v;
                     if (oka && okb) v = lerp3(v3(rgb[a * 3], rgb[a * 3 + 1], rgb[a * 3 + 2]), v3(rgb[b * 3], rgb[b * 3 + 1], rgb[b * 3 + 2]), t);
                     else if (oka && t < 0.5f) v = v3(rgb[a * 3], rgb[a * 3 + 1], rgb[a * 3 + 2]);
@@ -67,6 +70,69 @@ void post_twins(Frame *fr) {
     memcpy(fr->rgb, out, sizeof(float) * W * H * 3);
     free(out);
     say("note", "twins: %.0f%% of the pixels were averaged with their copies", 100.0 * matched / (total ? total : 1));
+}
+
+// ------------------------------------------------------------------------------------------------- fusion grain
+// Where the picture is flat (smooth bark in shade, a clear sky, haze, a plain imported model) the eyes have nothing to
+// lock on, and the depth there is only guessed.  A fine grain is laid on, keyed to the point's canonical position, so
+// every copy of a point carries the same grain: it lies on the surface, at its depth, and fuses.  It is measured and
+// laid in grey levels of the finished picture (what eyes and the machine eye see): strongest where the picture is
+// flattest, none where it already has texture.
+void post_grain(const Frame *fr, unsigned char *out8) {
+    const float amt = SC.look.grain;
+    if (amt <= 0) return;
+    const int W = SC.st.W, H = SC.st.H;
+    size_t n = (size_t)W * H;
+    float *Y = malloc(sizeof(float) * n), *t = malloc(sizeof(float) * n), *c = malloc(sizeof(float) * n);
+    for (size_t i = 0; i < n; i++) Y[i] = 0.299f * out8[i * 3] + 0.587f * out8[i * 3 + 1] + 0.114f * out8[i * 3 + 2];
+    // horizontal grey-level steps (the only kind that carries separation), over a 7 x 5 window
+#pragma omp parallel for
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            float a = 0;
+            for (int dx = -3; dx <= 3; dx++) {
+                int xx = x + dx < 1 ? 1 : x + dx > W - 2 ? W - 2 : x + dx;
+                a += 0.5f * fabsf(Y[(size_t)y * W + xx + 1] - Y[(size_t)y * W + xx - 1]);
+            }
+            t[(size_t)y * W + x] = a / 7;
+        }
+#pragma omp parallel for
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            float a = 0;
+            for (int dy = -2; dy <= 2; dy++) { int yy = y + dy < 0 ? 0 : y + dy >= H ? H - 1 : y + dy; a += t[(size_t)yy * W + x]; }
+            c[(size_t)y * W + x] = a / 5;
+        }
+    const Stereo *st = &SC.st;
+    long nflat = 0;
+#pragma omp parallel for reduction(+ : nflat)
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            size_t i = (size_t)y * W + x;
+            float flat = 1 - sstep(1.5f, 4.5f, c[i]);             // a mean step under ~3 grey levels: little to lock on
+            if (flat <= 0) continue;
+            nflat += flat > 0.5f;
+            const float *q = fr->can + i * 3;
+            V3 p;
+            if (fr->id[i] == ID_SKY || (fr->id[i] == ID_WATER && q[2] >= 1e5f))
+                p = v3(q[0] * st->period_px / 1.6f, q[1] * st->f / 1.6f, 7.3f);    // the sky: by phase and elevation
+            else {
+                float cell = 1.6f * fmaxf(q[2], 0.05f) / st->f;     // about a pixel and a half at its depth
+                p = scl(v3(q[0], q[1], q[2]), 1 / cell);
+            }
+            // gradient noise has a spread of about 0.25: brought to about 1
+            float g = 4 * (noise3(p) * 0.75f + noise3(scl(p, 2.03f)) * 0.45f);
+            g = g < -1.6f ? -1.6f : g > 1.6f ? 1.6f : g;
+            float d = amt * 3.5f * flat * g;                         // grey levels
+            for (int k = 0; k < 3; k++) {
+                float v = out8[i * 3 + k] + d;
+                out8[i * 3 + k] = (unsigned char)(v < 0 ? 0 : v > 255 ? 255 : v + 0.5f);
+            }
+        }
+    if (nflat > (long)n / 50)
+        say("note", "fusion grain laid on %.0f%% of the picture, where it was too flat to lock on (grade grain=0: none)",
+            100.0 * nflat / n);
+    free(Y); free(t); free(c);
 }
 
 // -------------------------------------------------------------------------------------------------------- bloom
@@ -159,11 +225,24 @@ void post_finish(Frame *fr, unsigned char *out8) {
         free(b1); free(b2); free(tmp); free(acc);
     }
     V3 wb = v3(1 + 0.12f * lk->warmth, 1 + 0.02f * lk->warmth, 1 - 0.12f * lk->warmth);
+    // Drift follows the copy coordinate g = (x - W/2) / s: a point and its twin a separation away are always exactly
+    // one copy apart, whatever their depth, so the step between the eyes is the same everywhere and kept small.
+    const float G = 0.5f * W / SC.st.period_px;
+    int drift = lk->drift_ex[0] != 0 || lk->drift_ex[1] != 0 || lk->drift_warm[0] != 0 || lk->drift_warm[1] != 0 ||
+                lk->drift_sat[0] != 1 || lk->drift_sat[1] != 1 || lk->drift_spot != 0;
 #pragma omp parallel for
     for (int y = 0; y < H; y++)
         for (int x = 0; x < W; x++) {
             size_t i = (size_t)y * W + x;
             V3 c = v3(img[i * 3], img[i * 3 + 1], img[i * 3 + 2]);
+            float sat_k = lk->saturation;
+            if (drift) {
+                float g = (x + 0.5f - 0.5f * W) / fmaxf(fr->sep[i], 1), a = sat(0.5f + 0.5f * g / G);
+                float e = mixf(lk->drift_ex[0], lk->drift_ex[1], a) + lk->drift_spot * expf(-g * g / (2 * sq(lk->drift_spot_w)));
+                float wm = mixf(lk->drift_warm[0], lk->drift_warm[1], a);
+                c = scl(mul(c, v3(1 + 0.12f * wm, 1 + 0.02f * wm, 1 - 0.12f * wm)), powf(2, e));
+                sat_k *= mixf(lk->drift_sat[0], lk->drift_sat[1], a);
+            }
             c = scl(mul(vclamp0(c), wb), ex);
             // contrast around mid grey, in log space
             if (lk->contrast != 1) {
@@ -173,7 +252,7 @@ void post_finish(Frame *fr, unsigned char *out8) {
             V3 t = agx(c, lk->punch);
             // saturation after the curve
             float l = lum(t);
-            t = vclamp0(lerp3(vs(l), t, lk->saturation));
+            t = vclamp0(lerp3(vs(l), t, sat_k));
             // lift and gain
             t = add(mul(t, lk->gain), mul(lk->lift, sub(vs(1), t)));
             float dith = (h01(hash32((uint32_t)i * 2654435761u)) - 0.5f) / 255;
@@ -195,6 +274,18 @@ void depth_png(const char *path, const Frame *fr) {
     }
     png_write(path, W, H, 1, px);
     free(px);
+}
+
+// the separation every pixel holds, in pixels, as a PFM (portable float map: one float per pixel, rows from the
+// bottom): what a checker compares a decoded stereogram against
+int sep_pfm(const char *path, const Frame *fr) {
+    const int W = SC.st.W, H = SC.st.H;
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    fprintf(f, "Pf\n%d %d\n-1.0\n", W, H);
+    for (int y = H - 1; y >= 0; y--) fwrite(fr->sep + (size_t)y * W, sizeof(float), W, f);
+    fclose(f);
+    return 0;
 }
 
 // ----------------------------------------------------------------------------------------------------- denoise

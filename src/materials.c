@@ -5,6 +5,8 @@
 // texture keeps its size at every depth without a seam.
 #include "sm.h"
 
+static __thread float UV_PIX = -100;     // (image textures) log2 of a pixel's size in uv at the point being shaded
+
 static inline V3 srgb(float r, float g, float b) { return v3(powf(r, 2.2f), powf(g, 2.2f), powf(b, 2.2f)); }
 static inline V3 hexc(uint32_t h) { return srgb(((h >> 16) & 255) / 255.f, ((h >> 8) & 255) / 255.f, (h & 255) / 255.f); }
 
@@ -15,6 +17,8 @@ Material mat_default(void) {
     m.pat = PAT_STONE;
     m.color = hexc(0x9a948a); m.color2 = hexc(0x6f6a62); m.color3 = hexc(0x4f6b3a);
     m.rough = 0.8f; m.ior = 1.5f; m.bump = 1; m.scale = 0.3f; m.detail = 1;
+    m.tex = m.tex_n = m.tex_mr = m.tex_e = m.tex_ao = -1;
+    m.nscale = 1; m.opacity = 1;
     return m;
 }
 
@@ -193,7 +197,20 @@ float mat_alpha(const Material *m, float u, float v, V3 pc) {
         float petals = 0.32f + 0.16f * fabsf(cosf(a * 3));
         return r < petals ? 1 : 0;
     }
-    if (m->pat == PAT_IMAGE) { float a; tex_sample(m->tex, u, v, &a); return a; }
+    if (m->pat == PAT_IMAGE) {
+        float a;
+        tex_sample(m->tex, u, v, &a);
+        a *= m->opacity;
+        if (m->cutoff >= 0) return a >= (m->cutoff > 0 ? m->cutoff : 0.5f) ? 1 : 0;
+        // coverage (a glTF BLEND): kept where a hash of the point falls below it, so that on average that share of
+        // the light is stopped.  The hash is of the point's height, depth and texture place, which all its copies
+        // share (pc.x is the copy's), and its cells (half a millimetre) are finer than a pixel, so samples average it.
+        if (a > 0.97f) return 1;
+        if (a < 0.03f) return 0;
+        uint32_t h = hash3i((int)floorf(pc.y * 2000), (int)floorf(pc.z * 2000),
+                            (int)floorf(u * 4096) * 7919 + (int)floorf(v * 4096));
+        return h01(h) < a ? 1 : 0;
+    }
     return 1;
 }
 
@@ -476,8 +493,13 @@ static void eval_at(const Material *m, const ShadeIn *in, V3 nrm, int px, float 
     }
 }
 
+static void image_maps(const Material *m, const ShadeIn *in, V3 *n, V3 *col, float *rough, float *metal, V3 *emit);
+
+static float uv_footprint(const ShadeIn *in);
+
 void mat_eval(const Material *m, const ShadeIn *in, Bsdf *b) {
     memset(b, 0, sizeof *b);
+    if (m->pat == PAT_IMAGE) UV_PIX = uv_footprint(in);
     Pat P;
     V3 grad;
     V3 n = in->nc;
@@ -498,8 +520,9 @@ void mat_eval(const Material *m, const ShadeIn *in, Bsdf *b) {
         } else { P = A; grad = ga; }
     } else eval_at(m, in, n, 0, 0, &P, &grad);
 
-    V3 col = P.col;
-    float rough = P.rough;
+    V3 col = P.col, emit = m->emit;
+    float rough = P.rough, metal = m->metal;
+    if (m->pat == PAT_IMAGE) { image_maps(m, in, &n, &col, &rough, &metal, &emit); UV_PIX = -100; }
     // moss on what faces up, in patches
     if (m->moss > 0) {
         float up = in->nc.y;
@@ -526,12 +549,12 @@ void mat_eval(const Material *m, const ShadeIn *in, Bsdf *b) {
     b->n = n;
     b->albedo = vclamp0(col);
     b->rough = clampf(rough, 0.02f, 1);
-    b->metal = m->metal;
+    b->metal = clampf(metal, 0, 1);
     b->ior = m->ior > 1 ? m->ior : 1.5f;
     b->transmit = m->transmit;
     b->translucent = m->translucent;
     b->sheen = m->sheen;
-    b->emit = m->emit;
+    b->emit = emit;
     if (m->pat == PAT_WINDOW) {
         // panes with glazing bars; the light inside flickers from pane to pane
         float u = in->u, v = in->v;
@@ -548,12 +571,25 @@ void mat_eval(const Material *m, const ShadeIn *in, Bsdf *b) {
 }
 
 // ------------------------------------------------------------------------------------------------- image textures
-// Colour images (models' textures), kept as RGBA8 rows from the top.  Sampling is bilinear and wraps; u runs right
-// and v down the image (glTF's convention: an importer turns OBJ's upward v).  Colours are decoded from sRGB.
-typedef struct { unsigned char *px; int w, h; } Tex;
+// Images (models' textures), kept as RGBA8 rows from the top, with their mip levels (each a 2 x 2 box of the one
+// before).  u runs right and v down the image (glTF's convention: an importer turns OBJ's upward v).  A texture made
+// by tex_add is a colour (decoded from sRGB) that wraps; a view of it shares its pixels and may read them as data
+// (linear), clamp or mirror at the edges, pick the nearest texel, and move its coordinates first (glTF's samplers and
+// KHR_texture_transform).
+// Sampling is trilinear at the level whose texels are the size of a pixel where the surface is (mat_eval sets
+// UV_PIX for the point it shades): a model far away, or a large image on a small model, is seen filtered, not as
+// texels picked at random that flicker from sample to sample, copy to copy and eye to eye.
+enum { MIPS = 16 };
+typedef struct { unsigned char *px, *mip[MIPS]; int w, h, mw[MIPS], mh[MIPS], nmip, wu, wv, flags, xf; float m[6]; } Tex;
 static Tex *TEX;
 static int NTEX, CTEX;
-static float SRGB_LIN[256];
+static float SRGB_LIN[256], LIN[256];
+
+static int tex_new(void) {
+    if (NTEX == CTEX) { CTEX = CTEX ? CTEX * 2 : 16; TEX = realloc(TEX, sizeof(Tex) * CTEX); }
+    memset(&TEX[NTEX], 0, sizeof(Tex));
+    return NTEX++;
+}
 
 int tex_add(const unsigned char *rgba8, int w, int h) {
     if (!rgba8 || w <= 0 || h <= 0) return -1;
@@ -561,33 +597,199 @@ int tex_add(const unsigned char *rgba8, int w, int h) {
         for (int i = 0; i < 256; i++) {
             float c = i / 255.0f;
             SRGB_LIN[i] = c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f);
+            LIN[i] = c;
         }
-    if (NTEX == CTEX) { CTEX = CTEX ? CTEX * 2 : 16; TEX = realloc(TEX, sizeof(Tex) * CTEX); }
-    Tex *t = &TEX[NTEX];
+    int k = tex_new();
+    Tex *t = &TEX[k];
     t->px = malloc((size_t)w * h * 4);
     memcpy(t->px, rgba8, (size_t)w * h * 4);
     t->w = w; t->h = h;
-    return NTEX++;
+    t->mip[0] = t->px; t->mw[0] = w; t->mh[0] = h; t->nmip = 1;
+    while (t->nmip < MIPS && (t->mw[t->nmip - 1] > 1 || t->mh[t->nmip - 1] > 1)) {
+        int l = t->nmip, pw = t->mw[l - 1], ph = t->mh[l - 1], nw = pw > 1 ? pw / 2 : 1, nh = ph > 1 ? ph / 2 : 1;
+        const unsigned char *s = t->mip[l - 1];
+        unsigned char *o = malloc((size_t)nw * nh * 4);
+        for (int y = 0; y < nh; y++)
+            for (int x = 0; x < nw; x++) {
+                int x0 = x * 2, y0 = y * 2, x1 = x0 + 1 < pw ? x0 + 1 : x0, y1 = y0 + 1 < ph ? y0 + 1 : y0;
+                for (int c = 0; c < 4; c++)
+                    o[((size_t)y * nw + x) * 4 + c] = (unsigned char)((s[((size_t)y0 * pw + x0) * 4 + c] + s[((size_t)y0 * pw + x1) * 4 + c] +
+                                                                       s[((size_t)y1 * pw + x0) * 4 + c] + s[((size_t)y1 * pw + x1) * 4 + c] + 2) >> 2);
+            }
+        t->mip[l] = o; t->mw[l] = nw; t->mh[l] = nh; t->nmip++;
+    }
+    return k;
+}
+
+int tex_view(int t, const float *uvm, int wrap_u, int wrap_v, int flags) {
+    if (t < 0 || t >= NTEX) return -1;
+    if (!uvm && !wrap_u && !wrap_v && !flags) return t;
+    for (int i = 0; i < NTEX; i++) {            // (the same view again)
+        const Tex *o = &TEX[i];
+        if (o->px == TEX[t].px && o->wu == wrap_u && o->wv == wrap_v && o->flags == flags && o->xf == !!uvm &&
+            (!uvm || !memcmp(o->m, uvm, sizeof o->m)))
+            return i;
+    }
+    int k = tex_new();
+    Tex *v = &TEX[k];
+    *v = TEX[t];
+    v->wu = wrap_u; v->wv = wrap_v; v->flags = flags; v->xf = !!uvm;
+    if (uvm) memcpy(v->m, uvm, sizeof v->m);
+    return k;
+}
+
+// a coordinate into 0..1 (repeat) or 0..2 (mirror) or onto the edge (clamp), and a texel index likewise
+static inline float wrap_f(float u, int mode) {
+    if (mode == 1) return clampf(u, 0, 1);
+    if (mode == 2) return u - 2 * floorf(u * 0.5f);
+    return u - floorf(u);
+}
+static inline int wrap_i(int i, int n, int mode) {
+    if (mode == 1) return i < 0 ? 0 : i >= n ? n - 1 : i;
+    if (mode == 2) { int p = 2 * n; i %= p; if (i < 0) i += p; return i < n ? i : p - 1 - i; }
+    i %= n;
+    return i < 0 ? i + n : i;
+}
+
+// bilinear at level l (u, v already moved and wrapped)
+static V3 tex_level(const Tex *T, int l, float u, float v, const float *L, float *alpha) {
+    int w = T->mw[l], h = T->mh[l];
+    const unsigned char *px = T->mip[l];
+    float x = u * w - 0.5f, y = v * h - 0.5f, fx0 = floorf(x), fy0 = floorf(y), fx = x - fx0, fy = y - fy0;
+    int x0 = wrap_i((int)fx0, w, T->wu), y0 = wrap_i((int)fy0, h, T->wv);
+    int x1 = wrap_i((int)fx0 + 1, w, T->wu), y1 = wrap_i((int)fy0 + 1, h, T->wv);
+    const unsigned char *p00 = px + ((size_t)y0 * w + x0) * 4, *p10 = px + ((size_t)y0 * w + x1) * 4;
+    const unsigned char *p01 = px + ((size_t)y1 * w + x0) * 4, *p11 = px + ((size_t)y1 * w + x1) * 4;
+    float w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+    V3 c;
+    c.x = w00 * L[p00[0]] + w10 * L[p10[0]] + w01 * L[p01[0]] + w11 * L[p11[0]];
+    c.y = w00 * L[p00[1]] + w10 * L[p10[1]] + w01 * L[p01[1]] + w11 * L[p11[1]];
+    c.z = w00 * L[p00[2]] + w10 * L[p10[2]] + w01 * L[p01[2]] + w11 * L[p11[2]];
+    if (alpha) *alpha = (w00 * p00[3] + w10 * p10[3] + w01 * p01[3] + w11 * p11[3]) * (1 / 255.0f);
+    return c;
 }
 
 V3 tex_sample(int t, float u, float v, float *alpha) {
     if (t < 0 || t >= NTEX) { if (alpha) *alpha = 1; return vs(1); }
     const Tex *T = &TEX[t];
+    if (T->xf) { float a = T->m[0] * u + T->m[1] * v + T->m[2]; v = T->m[3] * u + T->m[4] * v + T->m[5]; u = a; }
     if (!(fabsf(u) < 1e6f)) u = 0;                  // (also NaN)
     if (!(fabsf(v) < 1e6f)) v = 0;
-    u -= floorf(u); v -= floorf(v);
-    float x = u * T->w - 0.5f, y = v * T->h - 0.5f, fx0 = floorf(x), fy0 = floorf(y), fx = x - fx0, fy = y - fy0;
-    int x0 = (int)fx0 % T->w, y0 = (int)fy0 % T->h;
-    if (x0 < 0) x0 += T->w;
-    if (y0 < 0) y0 += T->h;
-    int x1 = x0 + 1 == T->w ? 0 : x0 + 1, y1 = y0 + 1 == T->h ? 0 : y0 + 1;
-    const unsigned char *p00 = T->px + ((size_t)y0 * T->w + x0) * 4, *p10 = T->px + ((size_t)y0 * T->w + x1) * 4;
-    const unsigned char *p01 = T->px + ((size_t)y1 * T->w + x0) * 4, *p11 = T->px + ((size_t)y1 * T->w + x1) * 4;
-    float w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
-    V3 c;
-    c.x = w00 * SRGB_LIN[p00[0]] + w10 * SRGB_LIN[p10[0]] + w01 * SRGB_LIN[p01[0]] + w11 * SRGB_LIN[p11[0]];
-    c.y = w00 * SRGB_LIN[p00[1]] + w10 * SRGB_LIN[p10[1]] + w01 * SRGB_LIN[p01[1]] + w11 * SRGB_LIN[p11[1]];
-    c.z = w00 * SRGB_LIN[p00[2]] + w10 * SRGB_LIN[p10[2]] + w01 * SRGB_LIN[p01[2]] + w11 * SRGB_LIN[p11[2]];
-    if (alpha) *alpha = (w00 * p00[3] + w10 * p10[3] + w01 * p01[3] + w11 * p11[3]) * (1 / 255.0f);
-    return c;
+    u = wrap_f(u, T->wu); v = wrap_f(v, T->wv);
+    const float *L = T->flags & TEX_LINEAR ? LIN : SRGB_LIN;
+    float lod = UV_PIX + 0.5f * log2f((float)T->w * T->h);
+    if (lod <= 0 && (T->flags & TEX_NEAREST)) {
+        const unsigned char *p = T->px + ((size_t)wrap_i((int)floorf(v * T->h), T->h, T->wv) * T->w +
+                                          wrap_i((int)floorf(u * T->w), T->w, T->wu)) * 4;
+        if (alpha) *alpha = p[3] * (1 / 255.0f);
+        return v3(L[p[0]], L[p[1]], L[p[2]]);
+    }
+    if (lod <= 0 || T->nmip < 2) return tex_level(T, 0, u, v, L, alpha);
+    int l = (int)lod;
+    if (l >= T->nmip - 1) return tex_level(T, T->nmip - 1, u, v, L, alpha);
+    float f = lod - l, a0, a1;
+    V3 c0 = tex_level(T, l, u, v, L, &a0), c1 = tex_level(T, l + 1, u, v, L, &a1);
+    if (alpha) *alpha = mixf(a0, a1, f);
+    return lerp3(c0, c1, f);
+}
+
+// ------------------------------------------------------------------------------------------- per-vertex data
+// Kept beside the scene's vertices (only meshes that need them pay): 4 floats of tangent and sign, 3 of colour.
+// A vertex never given a tangent has sign 0; one never given a colour is white.
+static float *VTAN, *VCOL;
+static int NVT, NVC;
+
+static void vx_grow(float **a, int *n, int vi, int per, float fill) {
+    if (vi < *n) return;
+    int m = *n ? *n : 4096;
+    while (m <= vi) m *= 2;
+    *a = realloc(*a, sizeof(float) * per * (size_t)m);
+    for (size_t i = (size_t)*n * per; i < (size_t)m * per; i++) (*a)[i] = fill;
+    *n = m;
+}
+void vert_tangent(int vi, V3 t, float sign) {
+    if (vi < 0) return;
+    vx_grow(&VTAN, &NVT, vi, 4, 0);
+    float *o = VTAN + (size_t)vi * 4;
+    o[0] = t.x; o[1] = t.y; o[2] = t.z; o[3] = sign < 0 ? -1 : 1;
+}
+void vert_color(int vi, V3 c) {
+    if (vi < 0) return;
+    vx_grow(&VCOL, &NVC, vi, 3, 1);
+    float *o = VCOL + (size_t)vi * 3;
+    o[0] = c.x; o[1] = c.y; o[2] = c.z;
+}
+
+// log2 of the size of a pixel, where the point is, in texture coordinates: a pixel there is depth / f metres across
+// (more along a slanted surface: half of that counted), and the triangle maps its area in metres to its area in uv
+static float uv_footprint(const ShadeIn *in) {
+    if (in->tri < 0 || in->tri >= SC.nt || SC.st.f <= 0) return -100;
+    const int *q = SC.tri + (size_t)in->tri * 3;
+    const Vert *a = &SC.vert[q[0]], *b = &SC.vert[q[1]], *c = &SC.vert[q[2]];
+    float area = len(cross(sub(b->p, a->p), sub(c->p, a->p)));
+    float auv = fabsf((b->u - a->u) * (c->v - a->v) - (c->u - a->u) * (b->v - a->v));
+    if (!(area > 1e-20f) || !(auv > 1e-20f)) return -100;
+    V3 view = norm(sub(in->pc, v3(0, SC.st.cam_h, 0)));
+    float slant = 1 / sqrtf(fmaxf(fabsf(dot(view, in->nc)), 0.1f));
+    float pix = fmaxf(in->pc.z, 0.01f) / SC.st.f * slant;
+    return log2f(pix * sqrtf(auv / area)) - 0.5f;   // (a half level sharp: the samples spread over the pixel too)
+}
+
+// The tangent frame at a point (t along +u, b up the image), orthogonal to the shading normal n: the vertices'
+// tangents interpolated, or where they have none the triangle's own, from how its uv runs.  0: there is none.
+static int tangent_at(const ShadeIn *in, V3 n, V3 *t, V3 *b) {
+    if (in->tri < 0 || in->tri >= SC.nt) return 0;
+    const int *q = SC.tri + (size_t)in->tri * 3;
+    float w[3] = {1 - in->bu - in->bv, in->bu, in->bv}, s = 0;
+    V3 T = vs(0);
+    int have = 1;
+    for (int k = 0; k < 3 && have; k++) {
+        const float *o = q[k] < NVT ? VTAN + (size_t)q[k] * 4 : 0;
+        if (!o || o[3] == 0) have = 0;
+        else { T = mad(T, v3(o[0], o[1], o[2]), w[k]); s += o[3] * w[k]; }
+    }
+    if (!have) {
+        const Vert *a = &SC.vert[q[0]], *bb = &SC.vert[q[1]], *c = &SC.vert[q[2]];
+        V3 e1 = sub(bb->p, a->p), e2 = sub(c->p, a->p);
+        float du1 = bb->u - a->u, dv1 = bb->v - a->v, du2 = c->u - a->u, dv2 = c->v - a->v, det = du1 * dv2 - du2 * dv1;
+        if (!(fabsf(det) > 1e-20f)) return 0;
+        T = scl(sub(scl(e1, dv2), scl(e2, dv1)), 1 / det);                  // dp/du
+        V3 dv = scl(sub(scl(e2, du1), scl(e1, du2)), 1 / det);              // dp/dv: down the image
+        s = dot(cross(n, T), dv) <= 0 ? 1 : -1;
+    }
+    T = sub(T, scl(n, dot(n, T)));
+    if (!(dot(T, T) > 1e-24f)) return 0;
+    *t = norm(T);
+    *b = scl(cross(n, *t), s < 0 ? -1 : 1);
+    return 1;
+}
+
+// An imported material's other images: the normal map bends n (in the tangent frame, +y up the image as glTF has
+// it), the metal-roughness image scales roughness (G) and metalness (B), the emission image the glow, the occlusion
+// image darkens crevices (only in part: the path tracer finds the large-scale shadowing itself), and the vertex
+// colours tint it.
+static void image_maps(const Material *m, const ShadeIn *in, V3 *n, V3 *col, float *rough, float *metal, V3 *emit) {
+    if (m->tex_n >= 0) {
+        V3 t, b;
+        if (tangent_at(in, *n, &t, &b)) {
+            V3 c = tex_sample(m->tex_n, in->u, in->v, 0);
+            float x = (2 * c.x - 1) * m->nscale, y = (2 * c.y - 1) * m->nscale, z = 2 * c.z - 1;
+            V3 nn = add(add(scl(t, x), scl(b, y)), scl(*n, fmaxf(z, 0.05f)));
+            if (dot(nn, nn) > 1e-12f) *n = norm(nn);
+        }
+    }
+    if (m->tex_mr >= 0) {
+        V3 c = tex_sample(m->tex_mr, in->u, in->v, 0);
+        *rough *= c.y;
+        *metal *= c.z;
+    }
+    if (m->tex_e >= 0) *emit = mul(*emit, tex_sample(m->tex_e, in->u, in->v, 0));
+    if (m->tex_ao >= 0 && m->ao > 0) *col = scl(*col, mixf(1, tex_sample(m->tex_ao, in->u, in->v, 0).x, m->ao));
+    if (m->vcolor && in->tri >= 0 && in->tri < SC.nt && VCOL) {
+        const int *q = SC.tri + (size_t)in->tri * 3;
+        float w[3] = {1 - in->bu - in->bv, in->bu, in->bv};
+        V3 vc = vs(0);
+        for (int k = 0; k < 3; k++) vc = mad(vc, q[k] < NVC ? v3(VCOL[q[k] * 3], VCOL[q[k] * 3 + 1], VCOL[q[k] * 3 + 2]) : vs(1), w[k]);
+        *col = mul(*col, vclamp0(vc));
+    }
 }

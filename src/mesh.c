@@ -47,6 +47,7 @@ Xf mb_get_xf(void) { return CUR; }
 void mb_material(int m) { CUR_MAT = m < 0 ? 0 : m; }
 void mb_flags(uint8_t f) { CUR_FLAGS = f; }
 
+int MB_GROUP = -1;
 void mb_begin_object(const char *name, int flags) {
     if (SC.nobj == SC.cobj) { SC.cobj = SC.cobj ? SC.cobj * 2 : 64; SC.obj = realloc(SC.obj, sizeof(Object) * SC.cobj); }
     Object *o = &SC.obj[SC.nobj];
@@ -57,6 +58,7 @@ void mb_begin_object(const char *name, int flags) {
     o->bmin = vs(1e30f); o->bmax = vs(-1e30f);
     o->scale = 1;
     o->seed = (int)hash32(SC.nobj * 7919u + 13);
+    o->group = MB_GROUP;
     CUR_OBJ = SC.nobj++;
     CUR = xf_identity();
     CUR_FLAGS = 0;

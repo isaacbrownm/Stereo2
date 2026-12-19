@@ -113,6 +113,12 @@ typedef struct {
     float alpha;                // 1: pattern decides cut-outs (leaf cards)
     float detail;               // fine stereo texture added to plain materials
     int tex;                    // PAT_IMAGE: its texture (tex_add)
+    // PAT_IMAGE only (imported PBR materials; mat_default sets the indices to -1: none)
+    int tex_n, tex_mr, tex_e, tex_ao;   // tangent-space normal, metal-roughness (G rough, B metal), emission, occlusion (R)
+    float nscale, ao;           // the normal map's strength (glTF normalTexture.scale) and the occlusion's
+    float cutoff;               // alpha: cut below this (0: a half); < 0: alpha is coverage (glTF BLEND), dithered
+    float opacity;              // the base colour's own alpha (times the image's)
+    int vcolor;                 // times the mesh's vertex colours (vert_color)
 } Material;
 
 typedef struct {                // what a material gives at a point
@@ -129,6 +135,7 @@ typedef struct {
     V3 bmin, bmax;              // bounds of its canonical triangles (world)
     int flags, seed;
     int t0, t1;                 // its triangles
+    int group;                  // the placed thing it belongs to (director.c shapes each as one), -1: none
 } Object;
 
 typedef struct {
@@ -137,6 +144,7 @@ typedef struct {
     V3 color;                   // intensity: radiance * pi r^2 scaled (watts-ish)
     float range;                // influence radius (metres)
     int visible;                // a glowing ball is seen
+    int group;                  // the placed thing it belongs to, -1: none
 } Light;
 
 typedef struct {                // per-vertex data
@@ -152,6 +160,8 @@ typedef struct {
     float k, z0;                // the copy map: copy n moves x by n k (z - z0)
     float period_px;            // f k: the repeat of infinity, in pixels
     float zmin_fit;             // the nearest depth the fit planned for
+    float disp_w, view;         // the picture's width as shown and the eyes' distance from it (metres)
+    float ipd;                  // the eyes' spacing (metres)
 } Stereo;
 
 typedef struct {
@@ -200,10 +210,34 @@ typedef struct {
     V3 lift, gain;
     int spp, bounces;
     float clamp_ind;            // indirect light clamp (fireflies)
+    // drift: the grade changes across the picture, from copy to copy (left end, right end), and a pool of light
+    float drift_ex[2], drift_warm[2], drift_sat[2], drift_spot, drift_spot_w;
+    float grain;                // fusion grain where the picture is flat (0: none)
 } Look;
+
+// The depth director (director.c): a warp of the canonical scene, used by eye rays only, that moves every point to a
+// new depth while keeping its copy coordinate and its picture row.  Light is still computed in the unwarped scene,
+// so the picture keeps its look while the depth it holds is redistributed: budget goes where the content is, and every
+// placed thing is given the roundness it would have if seen for real.
+#define DIR_N 1024
+typedef struct {
+    int on;                     // the warp is in use
+    float alloc;                // 0..1: how far the depth budget follows the content (0: plain perspective)
+    float round;                // roundness of things: 1 = as round as seen for real at the viewing distance
+    float gmax;                 // most a thing's own relief is multiplied
+    float unear;                // u (= 1 - z0 / z) at the nearest depth that must fuse
+    float map[DIR_N + 1], inv[DIR_N + 1];   // the global remap of t = (u - unear) / (1 - unear) and its inverse
+    int ngroup;
+    float *gwpx, *grel;         // per group, for the report: its width and relief (px) before shaping
+    const char **gwhy;          // what limited its gain
+    float *ganchor, *ggain;     // per group: the remapped u it is shaped about, and its relief gain
+    float *gy0, *gyh;           // its foot and height (the gain rises from the foot)
+    int *gfloat;                // it floats: the gain is whole everywhere
+} Director;
 
 typedef struct {
     Stereo st;
+    Director dir;
     // geometry (canonical scene, world coordinates)
     Vert *vert; int nv, cv;
     int *tri; int nt, ct;           // 3 indices per triangle
@@ -232,6 +266,7 @@ Xf xf_from_basis(V3 o, V3 ax, V3 ay, V3 az);
 V3 xf_p(const Xf *x, V3 p);
 V3 xf_v(const Xf *x, V3 v);
 V3 xf_n(const Xf *x, V3 n);
+extern int MB_GROUP;                    // the group objects and lights begun now belong to (-1: none)
 void mb_begin_object(const char *name, int flags);
 void mb_end_object(void);
 void mb_set_xf(Xf x);
@@ -267,6 +302,8 @@ typedef struct {                // what the renderer knows of a surface point, i
     float u, v;                 // texture coordinates
     float c;                    // copy coordinate of pc
     int obj, join;              // object, and whether it is joined across the repeat (periodic textures)
+    int tri;                    // the triangle (-1: none) and the point's barycentrics on it, for per-vertex data
+    float bu, bv;               // (vert_tangent, vert_color) that the material interpolates
 } ShadeIn;
 void mat_eval(const Material *m, const ShadeIn *in, Bsdf *b);   // b->n: perturbed canonical normal
 float mat_alpha(const Material *m, float u, float v, V3 pc);
@@ -274,6 +311,14 @@ Material mat_default(void);
 // image textures: RGBA8 rows from the top (copied); u runs right and v down the image, wrapping
 int tex_add(const unsigned char *rgba8, int w, int h);          // its index, -1 if empty
 V3 tex_sample(int t, float u, float v, float *alpha);           // bilinear, sRGB-decoded colour; alpha 0..1
+// a view of texture t (the same pixels): uv transform (u' = m0 u + m1 v + m2, v' = m3 u + m4 v + m5; 0: none), wrap
+// per axis (0 repeat, 1 clamp, 2 mirror), TEX_LINEAR (data: normals, roughness; not sRGB) and TEX_NEAREST
+enum { TEX_LINEAR = 1, TEX_NEAREST = 2 };
+int tex_view(int t, const float *uvm, int wrap_u, int wrap_v, int flags);
+// per-vertex data of imported meshes, by the scene's vertex index: a tangent (the direction of +u) with the sign of
+// the bitangent (+1: cross(n, t) points up the image), and a linear colour
+void vert_tangent(int vi, V3 t, float sign);
+void vert_color(int vi, V3 c);
 
 // --------------------------------------------------------------------------------------------------- import.c
 // A model (.gltf, .glb, .obj) as one object: centred on x/z, its lowest point at base.y, its largest side `size`
@@ -305,11 +350,13 @@ void render(Frame *fr, int spp, int verbose);
 // ---------------------------------------------------------------------------------------------------- post.c
 void post_glows(Frame *fr);              // point-like glowing balls, drawn as round spots in every copy
 void post_twins(Frame *fr);              // average every point with its copies
+void post_grain(const Frame *fr, unsigned char *out8);              // a fine grain, the same in every copy, where the picture is flat
 void post_denoise(Frame *fr, int spp);  // edge-aware smoothing of the light (texture kept)
 void post_finish(Frame *fr, unsigned char *out8);   // bloom, tone, grade -> sRGB 8 bit
 int png_write(const char *path, int w, int h, int chans, const unsigned char *px);
 unsigned char *png_read(const char *path, int *w, int *h);   // RGBA8
 void depth_png(const char *path, const Frame *fr);
+int sep_pfm(const char *path, const Frame *fr);   // the separation map in pixels (float)
 
 // -------------------------------------------------------------------------------------------------- stereo.c
 float sep_at(float z);                   // separation (px) of depth z, level camera
@@ -317,10 +364,21 @@ float period_m(float z);                 // the repeat width in metres at depth 
 float copy_coord(V3 p);
 void stereo_fit(float znear, float ratio, float period_frac, float fov_deg, float horizon);
 
+// ------------------------------------------------------------------------------------------------- director.c
+void director_plan(void);                 // plan the warp from a quick look at the scene (needs the tracer built)
+float dir_zw(int group, float z, float y);    // the depth a point of group at (y, z) is moved to
+float dir_zinv(int group, float zw, float row);   // and back, for a point on picture row (y - cam_h) / z
+V3 dir_warp(int group, V3 p);             // a canonical point, warped (copy coordinate and picture row kept)
+V3 dir_unwarp(int group, V3 p);
+int render_probe(float sx, float sy, float *z, int *obj);   // render.c: what an eye ray meets, unwarped (0: sky)
+
 // --------------------------------------------------------------------------------------------------- report
 void say(const char *kind, const char *fmt, ...);
 void report_open(const char *path);
 void report_close(void);
 int report_problems(void);
+int report_count(void);                 // the lines said so far, for the JSON report
+const char *report_kind(int i);
+const char *report_text(int i);
 const char *mat_preset_name(int i);
 #endif

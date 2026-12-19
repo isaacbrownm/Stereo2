@@ -262,6 +262,7 @@ void asset_lamp_light(V3 p, float radius, V3 color, float brightness, int visibl
     if (SC.nlight == SC.clight) { SC.clight = SC.clight ? SC.clight * 2 : 32; SC.light = realloc(SC.light, sizeof(Light) * SC.clight); }
     Light *L = &SC.light[SC.nlight++];
     memset(L, 0, sizeof *L);
+    L->group = MB_GROUP;
     L->p = p;
     L->r = fmaxf(radius, 0.005f);
     L->color = scl(color, brightness);

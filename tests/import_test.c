@@ -141,6 +141,64 @@ static void write_gltf_mats(const char *dir) {
     put(dir, "import_mats.gltf", g);
 }
 
+// a glTF made to check the maps: a unit quad facing +z (u along +x, the image's top at the top) with a normal map
+// (image 0) that leans every normal toward one side, as an embedded PNG; and a triangle with vertex colours
+static void write_gltf_maps(const char *dir, const char *name, int nr, int ng, int nb) {
+    unsigned char px[16];
+    for (int i = 0; i < 4; i++) { px[i * 4] = (unsigned char)nr; px[i * 4 + 1] = (unsigned char)ng; px[i * 4 + 2] = (unsigned char)nb; px[i * 4 + 3] = 255; }
+    char p[600];
+    snprintf(p, sizeof p, "%s/import_nmap.png", dir);
+    png_write(p, 2, 2, 4, px);
+    FILE *f = fopen(p, "rb");
+    unsigned char png[512];
+    int np = f ? (int)fread(png, 1, sizeof png, f) : 0;
+    if (f) fclose(f);
+    char png64[800];
+    b64(png, np, png64);
+    // positions (4), normals (4), texcoords (4), indices (6); then a triangle's positions (3) and colours (3)
+    float d[4 * 3 + 4 * 3 + 4 * 2] = {0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,  0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1,
+                                      0, 1, 1, 1, 1, 0, 0, 0};
+    uint16_t idx[6] = {0, 1, 2, 0, 2, 3};
+    float tri[9] = {2, 0, 0, 3, 0, 0, 2.5f, 1, 0}, col[9] = {1, 0, 0, 1, 0, 0, 1, 0, 0};
+    unsigned char buf[112 + 12 + 72];
+    memcpy(buf, d, 112); memcpy(buf + 112, idx, 12); memcpy(buf + 124, tri, 36); memcpy(buf + 160, col, 36);
+    char enc[400];
+    b64(buf, sizeof buf, enc);
+    char g[4096];
+    snprintf(g, sizeof g,
+             "{\"asset\":{\"version\":\"2.0\"},\"scenes\":[{\"nodes\":[0,1]}],\"nodes\":[{\"mesh\":0},{\"mesh\":1}],\n"
+             "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3,"
+             "\"material\":0}]},{\"primitives\":[{\"attributes\":{\"POSITION\":4,\"COLOR_0\":5},\"material\":1}]}],\n"
+             "\"materials\":[{\"name\":\"bent\",\"normalTexture\":{\"index\":0},\"pbrMetallicRoughness\":{\"metallicFactor\":0}},"
+             "{\"name\":\"white\",\"pbrMetallicRoughness\":{\"metallicFactor\":0}}],\n"
+             "\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"data:image/png;base64,%s\"}],\n"
+             "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":4,\"type\":\"VEC3\"},"
+             "{\"bufferView\":0,\"byteOffset\":48,\"componentType\":5126,\"count\":4,\"type\":\"VEC3\"},"
+             "{\"bufferView\":0,\"byteOffset\":96,\"componentType\":5126,\"count\":4,\"type\":\"VEC2\"},"
+             "{\"bufferView\":1,\"componentType\":5123,\"count\":6,\"type\":\"SCALAR\"},"
+             "{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+             "{\"bufferView\":2,\"byteOffset\":36,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],\n"
+             "\"bufferViews\":[{\"buffer\":0,\"byteLength\":112},{\"buffer\":0,\"byteOffset\":112,\"byteLength\":12},"
+             "{\"buffer\":0,\"byteOffset\":124,\"byteLength\":72}],\n"
+             "\"buffers\":[{\"byteLength\":%d,\"uri\":\"data:application/octet-stream;base64,%s\"}]}\n",
+             png64, (int)sizeof buf, enc);
+    put(dir, name, g);
+}
+
+// what the material gives at the middle of triangle t (as the renderer would ask)
+static void shade_tri(int t, Bsdf *b) {
+    const int *q = SC.tri + t * 3;
+    const Vert *a = &SC.vert[q[0]], *v1 = &SC.vert[q[1]], *v2 = &SC.vert[q[2]];
+    ShadeIn in;
+    memset(&in, 0, sizeof in);
+    in.tri = t; in.bu = in.bv = 1 / 3.0f;
+    in.pc = in.pl = scl(add(add(a->p, v1->p), v2->p), 1 / 3.0f);
+    in.nc = in.ngc = norm(add(add(a->n, v1->n), v2->n));
+    in.u = (a->u + v1->u + v2->u) / 3; in.v = (a->v + v1->v + v2->v) / 3;
+    in.obj = SC.tobj[t];
+    mat_eval(&SC.mat[SC.tmat[t]], &in, b);
+}
+
 static int near(float a, float b) { return fabsf(a - b) < 1e-3f * fmaxf(1, fabsf(b)); }
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "CHECK FAILED line %d: %s\n", __LINE__, #c); fails++; } } while (0)
 
@@ -206,6 +264,37 @@ static int contract_checks(const char *dir) {
     CHECK(near(c.x, 0.5f) && near(a, 0.5f));
     c = tex_sample(tx, 1.25f, 0, &a);                      // = 0.25: the first texel's centre
     CHECK(near(c.x, 0) && near(a, 1));
+    // texture views: a transform (twice as many repeats), clamped and mirrored edges, data read without sRGB
+    unsigned char g4[16] = {0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255};   // 4 x 1: 0 255 0 255
+    int t4 = tex_add(g4, 4, 1);
+    float twice[6] = {2, 0, 0, 0, 1, 0};
+    c = tex_sample(tex_view(t4, twice, 0, 0, TEX_NEAREST), 0.3f, 0, 0);    // u 0.6: texel 2
+    CHECK(near(c.x, 0));
+    c = tex_sample(tex_view(t4, 0, 1, 1, TEX_NEAREST), 1.4f, 0, 0);        // clamped: the last texel
+    CHECK(near(c.x, 1));
+    c = tex_sample(tex_view(t4, 0, 2, 2, TEX_NEAREST), 1.1f, 0, 0);        // mirrored: 0.9, the last texel
+    CHECK(near(c.x, 1));
+    unsigned char mid[4] = {128, 128, 128, 255};
+    c = tex_sample(tex_view(tex_add(mid, 1, 1), 0, 0, 0, TEX_LINEAR), 0, 0, 0);
+    CHECK(near(c.x, 128 / 255.0f));
+    // normal maps: a texel leaning +x leans the normal to the model's right (+x here too); one leaning +y (up the
+    // image) leans it up; the model faces the eye (-z here)
+    for (int k = 0; k < 2; k++) {
+        write_gltf_maps(dir, k ? "import_maps_y.gltf" : "import_maps_x.gltf", k ? 128 : 255, k ? 255 : 128, 128);
+        snprintf(p, sizeof p, "%s/import_maps_%c.gltf", dir, k ? 'y' : 'x');
+        n = import_model(p, v3(0, 0, 20), 1, 0, -1, err, sizeof err);
+        o = &SC.obj[SC.nobj - 1];
+        CHECK(n == 3);
+        Bsdf b;
+        shade_tri(o->t0, &b);
+        CHECK(SC.mat[SC.tmat[o->t0]].tex_n >= 0);
+        if (k == 0) CHECK(b.n.x > 0.9f && fabsf(b.n.y) < 0.2f);
+        else CHECK(b.n.y > 0.9f && fabsf(b.n.x) < 0.2f);
+        CHECK(b.n.z < 0);
+        // vertex colours: the white material tinted red
+        shade_tri(o->t0 + 2, &b);
+        CHECK(SC.mat[SC.tmat[o->t0 + 2]].vcolor && b.albedo.x > 0.3f && b.albedo.y < 0.1f * b.albedo.x);
+    }
     SC.nt = nt; SC.nv = nv; SC.nobj = no;                  // (taken out again)
     fprintf(stderr, "%s  contract checks\n", fails ? "FAILED" : "ok    ");
     return fails;

@@ -4,7 +4,6 @@ picture 1920 1080
 quality good
 look night
 camera height=2.3 fov=60 horizon=0.36
-stereo period=1/6
 sky moon=1 stars=1 milky=0.6 clouds=0.25
 
 ground meadow hills=0.15 bumps=0.04 terrace=8.4,1.2

@@ -10,6 +10,7 @@
 #include "sheartrace.h"
 
 static st_scene *BVH;
+static st_scene *BVH_EYE;               // the director's warped scene, for eye rays (0: none)
 static float *TV;                       // v0, e1, e2 per triangle (engine coordinates: z - z0)
 static unsigned char *FL;
 static Material *MATS;
@@ -51,6 +52,7 @@ static int hit_filter(void *user, int prim, float t, float u, float v, const flo
         float w = 1 - u - v;
         float tu = w * a->u + u * b->u + v * c->u, tv = w * a->v + u * b->v + v * c->v;
         V3 pc = v3(o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t + SC.st.z0);
+        if (user) { int ob = SC.tobj[prim]; pc = dir_unwarp(ob >= 0 ? SC.obj[ob].group : -1, pc); }
         if (mat_alpha(&MATS[SC.tmat[prim]], tu, tv, pc) < 0.5f) return 1;
     }
     return 0;
@@ -114,6 +116,38 @@ void scene_finish(void) {
     st_set_world(BVH, SC.st.k, bmn, bmx);
     SC.bvh = BVH;
     SC.ymin = ymin; SC.ymax = ymax; SC.zmax = zmax;
+    // the director: plan from a look at the scene as built, then a warped copy of it for eye rays
+    director_plan();
+    if (SC.dir.on) {
+        float *TW = malloc(sizeof(float) * 9 * (nt + 1)), *sw = malloc(sizeof(float) * 4 * (ns + 1));
+        float wy0 = 1e30f, wy1 = -1e30f, wz0 = 1e30f, wz1 = 0;
+        for (int t = 0; t < nt && t < SC.nt; t++) {
+            const int *q = SC.tri + t * 3;
+            int g = SC.tobj[t] >= 0 ? SC.obj[SC.tobj[t]].group : -1;
+            V3 a = dir_warp(g, SC.vert[q[0]].p), b = dir_warp(g, SC.vert[q[1]].p), c = dir_warp(g, SC.vert[q[2]].p);
+            float *o = TW + t * 9;
+            o[0] = a.x; o[1] = a.y; o[2] = ZE(a.z);
+            o[3] = b.x - a.x; o[4] = b.y - a.y; o[5] = b.z - a.z;
+            o[6] = c.x - a.x; o[7] = c.y - a.y; o[8] = c.z - a.z;
+            wy0 = fminf(wy0, fminf(a.y, fminf(b.y, c.y))); wy1 = fmaxf(wy1, fmaxf(a.y, fmaxf(b.y, c.y)));
+            wz0 = fminf(wz0, fminf(a.z, fminf(b.z, c.z))); wz1 = fmaxf(wz1, fmaxf(a.z, fmaxf(b.z, c.z)));
+        }
+        if (SC.nt == 0) memcpy(TW, TV, sizeof(float) * 9);
+        for (int i = 0, j = 0; i < SC.nlight; i++) {
+            const Light *L = &SC.light[i];
+            if (L->visible != 1) continue;
+            V3 p = dir_warp(L->group, L->p);
+            float r = L->r * p.z / fmaxf(L->p.z, 1e-3f);
+            sw[j * 4] = p.x; sw[j * 4 + 1] = p.y; sw[j * 4 + 2] = ZE(p.z); sw[j * 4 + 3] = r;
+            wy0 = fminf(wy0, p.y - r); wy1 = fmaxf(wy1, p.y + r); wz0 = fminf(wz0, p.z - r); wz1 = fmaxf(wz1, p.z + r);
+            j++;
+        }
+        BVH_EYE = st_build(nt, TW, ns, sw, FL);
+        st_set_filter(BVH_EYE, hit_filter, (void *)1);
+        float wmn[3] = {-1, wy0 - 0.01f, fmaxf(ZE(wz0) - 0.01f, 0.02f)}, wmx[3] = {1, wy1 + 0.01f, ZE(wz1) + 1};
+        st_set_world(BVH_EYE, SC.st.k, wmn, wmx);
+        free(TW); free(sw);
+    }
 }
 
 // ------------------------------------------------------------------------------------------------------ tracing
@@ -153,6 +187,38 @@ static int occluded(V3 o, V3 d, float tmax) {
     return st_world(BVH, oo, dd, 1e-4f, tmax, ST_SHADOW, &g);
 }
 
+// what an eye ray through picture point (sx, sy) meets in the scene as built: its depth and object (the director's look)
+int render_probe(float sx, float sy, float *z, int *obj) {
+    const Stereo *st = &SC.st;
+    V3 eye = v3(0, st->cam_h, 0), d = norm(v3(sx - st->W * 0.5f, st->hrow - sy, st->f));
+    Hit h;
+    if (!trace(eye, d, 1e-4f, 1e7f, ST_CLOSEST, &h)) return 0;
+    *z = eye.z + d.z * h.t;
+    *obj = h.kind == 1 ? SC.tobj[h.prim] : h.kind == 3 ? -1000 : -1;
+    return 1;
+}
+// an eye ray in the director's warped scene: the water is found where the ray meets it in the scene as built (the
+// warp keeps every picture row, so the ray crosses its level at the same depth), then moved to its warped depth
+static int trace_eye(V3 o, V3 d, Hit *h) {
+    ST_COPY_LIMIT = 1 << 30;
+    float oo[3] = {o.x, o.y, ZE(o.z)}, dd[3] = {d.x, d.y, d.z};
+    st_hit g;
+    h->kind = 0;
+    h->t = 1e7f;
+    if (st_world(BVH_EYE, oo, dd, 1e-4f, 1e7f, ST_CLOSEST, &g)) {
+        h->t = g.t; h->prim = g.prim; h->copy = g.copy; h->u = g.u; h->v = g.v;
+        h->kind = g.prim < SC.nt ? 1 : 2;
+    }
+    if (SC.water.on && d.y < -1e-7f) {
+        float zw = o.z + d.z * (SC.water.level - o.y) / d.y;
+        if (zw > SC.water.from) {
+            float tw = (dir_zw(-1, zw, SC.water.level) - o.z) / d.z;
+            if (tw > 1e-4f && tw < h->t) { h->kind = 3; h->t = tw; }
+        }
+    }
+    return h->kind;
+}
+
 // ------------------------------------------------------------------------------------------------------- frame
 // A frame: the world sheared by -c (sm.h).  Directions and normals go between the frame and the world.
 static inline V3 to_world_dir(float c, V3 d) { return v3(d.x + c * SC.st.k * d.z, d.y, d.z); }
@@ -175,6 +241,7 @@ static void surface(const Hit *h, V3 o, V3 d, Surf *s) {
     s->copy = h->copy;
     s->pw = mad(o, d, h->t);
     s->prim = h->prim;
+    s->in.tri = -1;                       // (import: per-vertex tangents and colours are read by the material)
     if (h->kind == 1) {
         const int *q = SC.tri + h->prim * 3;
         const Vert *a = &SC.vert[q[0]], *b = &SC.vert[q[1]], *c = &SC.vert[q[2]];
@@ -188,6 +255,7 @@ static void surface(const Hit *h, V3 o, V3 d, Surf *s) {
         s->in.u = w * a->u + u * b->u + v * c->u;
         s->in.v = w * a->v + u * b->v + v * c->v;
         s->in.nc = ns; s->in.ngc = ng;
+        s->in.tri = h->prim; s->in.bu = u; s->in.bv = v;
     } else if (h->kind == 2) {
         int li = h->prim - SC.nt, k = -1;
         for (int i = 0; i < SC.nlight; i++) if (SC.light[i].visible == 1 && ++k == li) { li = i; break; }
@@ -213,6 +281,42 @@ static void surface(const Hit *h, V3 o, V3 d, Surf *s) {
         s->in.pl = roty(sub(s->pc, ob->pos), -ob->rot);
         s->in.pl = scl(s->in.pl, 1 / ob->scale);
     } else s->in.pl = s->pc;
+}
+
+// What an eye ray met, as built: with the director on, the hit in the warped scene is carried back to the scene as
+// built, onto its own triangle along the eye's line, so it is shaded like any other point; *zsep: the depth its
+// separation follows (the warped one).
+static void surface_eye(const Hit *h, V3 o, V3 d, Surf *s, float *zsep) {
+    if (!BVH_EYE) { surface(h, o, d, s); *zsep = s->pw.z; return; }
+    V3 pw = mad(o, d, h->t);
+    *zsep = pw.z;
+    if (h->kind == 1) {
+        int ob = SC.tobj[h->prim], g = ob >= 0 ? SC.obj[ob].group : -1;
+        V3 q = dir_unwarp(g, copy_of(pw, -h->copy));
+        const int *t = SC.tri + h->prim * 3;
+        V3 a = SC.vert[t[0]].p, e1 = sub(SC.vert[t[1]].p, a), e2 = sub(SC.vert[t[2]].p, a), n = cross(e1, e2);
+        V3 E = v3(0, SC.st.cam_h, 0), l = sub(q, E);
+        float dn = dot(n, l);
+        if (fabsf(dn) > 1e-20f) { float m = dot(n, sub(a, E)) / dn; if (m > 0.8f && m < 1.25f) q = mad(E, l, m); }
+        V3 vq = sub(q, a);
+        float d00 = dot(e1, e1), d01 = dot(e1, e2), d11 = dot(e2, e2), d20 = dot(vq, e1), d21 = dot(vq, e2), den = d00 * d11 - d01 * d01;
+        Hit h2 = *h;
+        if (fabsf(den) > 1e-30f) { h2.u = (d11 * d20 - d01 * d21) / den; h2.v = (d00 * d21 - d01 * d20) / den; }
+        surface(&h2, o, d, s);
+        s->pw = copy_of(s->pc, h->copy);
+    } else if (h->kind == 2) {
+        surface(h, o, d, s);
+        const Light *L = &SC.light[-1 - s->obj];
+        V3 n = norm(sub(copy_of(pw, -h->copy), dir_warp(L->group, L->p)));
+        s->pc = s->in.pc = s->in.pl = mad(L->p, n, L->r);
+        s->in.nc = s->in.ngc = n;
+        s->in.c = copy_coord(s->pc);
+        s->pw = copy_of(s->pc, h->copy);
+    } else {
+        float z = dir_zinv(-1, pw.z, (pw.y - SC.st.cam_h) / pw.z), c = copy_coord(pw);
+        V3 pu = v3(c * SC.st.k * (z - SC.st.z0), SC.water.level, z);
+        surface(h, pu, vs(0), s);            // the water's point is all surface() takes from the ray
+    }
 }
 
 // ------------------------------------------------------------------------------------------------------- BSDF
@@ -581,7 +685,7 @@ static void eye_sample(float sx, float sy, Rng *r, Sample *out) {
     out->n = v3(0, 0, -1);
     Hit h;
     int maxb = SC.look.bounces;
-    if (!trace(eye, d, 1e-4f, 1e7f, ST_CLOSEST, &h)) {
+    if (!(BVH_EYE ? trace_eye(eye, d, &h) : trace(eye, d, 1e-4f, 1e7f, ST_CLOSEST, &h))) {
         float cd = d.x / (st->k * d.z);
         float u = cd - floorf(cd);
         V3 df = norm(to_frame_dir(cd, d));
@@ -595,14 +699,18 @@ static void eye_sample(float sx, float sy, Rng *r, Sample *out) {
         return;
     }
     Surf s;
-    surface(&h, eye, d, &s);
+    float sepz;
+    surface_eye(&h, eye, d, &s, &sepz);
+    if (BVH_EYE) d = norm(sub(s.pw, eye));  // the ray to the point as built (the water's reflection follows it)
     float c = s.in.c;
     V3 pf = to_frame_pt(c, s.pc);
     V3 vd = sub(pf, eye);
     float dist = len(vd);
     vd = scl(vd, 1 / dist);
     V3 L;
-    float sepz = s.pw.z;
+    // a reflection's twins are the twins of what it reflects (the water's own ripples repeat at another separation):
+    // the water pixel is known by the reflected point, so its copies are averaged alike and fuse
+    V3 rcan = s.pc;
     if (s.kind == 3) {
         // the water: a mirror (in the world) over a dark body (in the frame)
         V3 nf = water_normal(s.pc);
@@ -622,6 +730,7 @@ static void eye_sample(float sx, float sy, Rng *r, Sample *out) {
             V3 df = norm(to_frame_dir(cd, dr));
             refl = sky_picture(df, cd - floorf(cd));
             sepz = 1e7f;
+            rcan = v3(cd - floorf(cd), df.y, 1e6f);
         } else {
             Surf s2;
             surface(&h2, o2, dr, &s2);
@@ -631,7 +740,9 @@ static void eye_sample(float sx, float sy, Rng *r, Sample *out) {
             V3 Ls2 = vs(0);
             float T2 = fog_segment(neg(wo2), h2.t, c2, 0, r, &Ls2);
             refl = add(scl(refl, T2), Ls2);
-            sepz = s2.pw.z;
+            // a reflection lies as deep as what it reflects, moved as the director moved that
+            sepz = dir_zw(s2.obj >= 0 ? SC.obj[s2.obj].group : -1, s2.pw.z, s2.pc.y);
+            rcan = s2.pc;
         }
         // the body: light into the water, scattered back
         Bsdf wb;
@@ -650,7 +761,7 @@ static void eye_sample(float sx, float sy, Rng *r, Sample *out) {
     float T = fog_segment(vd, dist, c, 1, r, &Ls);
     out->L = add(scl(L, T), Ls);
     out->sep = sepz >= 1e6f ? st->period_px : sep_at(sepz);
-    out->can = s.pc;
+    out->can = s.kind == 3 ? rcan : s.pc;
 }
 
 void render(Frame *fr, int spp, int verbose) {
@@ -734,19 +845,22 @@ void post_glows(Frame *fr) {
         float rpx = L->r * st->f / z, sig = fmaxf(0.75f, rpx * 0.7f);
         V3 Lb = scl(L->color, 1 / (PI * L->r * L->r));
         V3 E = scl(Lb, PI * rpx * rpx / (2 * PI * sig * sig));      // the spot's peak
-        float sb = sep_at(z), per = period_m(z);
+        // where the director moved it: same row, same copy coordinate, the warped depth's repeat
+        float zw = dir_zw(L->group, z, p.y), cl = copy_coord(p);
+        float sb = sep_at(zw), per = period_m(zw);
         float Y = st->hrow - st->f * (p.y - st->cam_h) / z;
-        int nlo = (int)floorf((-0.5f * W / st->f * z - p.x) / per) - 1, nhi = (int)ceilf((0.5f * W / st->f * z - p.x) / per) + 1;
+        float xw = cl * per;
+        int nlo = (int)floorf((-0.5f * W / st->f * zw - xw) / per) - 1, nhi = (int)ceilf((0.5f * W / st->f * zw - xw) / per) + 1;
         int R = (int)ceilf(sig * 3);
         for (int n = nlo; n <= nhi; n++) {
-            float xn = p.x + n * per;
-            float X = W * 0.5f + st->f * xn / z;
+            float xn = xw + n * per;
+            float X = W * 0.5f + st->f * xn / zw;
             int cx = (int)floorf(X), cy = (int)floorf(Y);
             if (cx < -R || cx >= W + R || cy < -R || cy >= H + R) continue;
             // hidden?  what the picture holds there is nearer
             int qx = cx < 0 ? 0 : cx >= W ? W - 1 : cx, qy = cy < 0 ? 0 : cy >= H ? H - 1 : cy;
             if (fr->sep[(size_t)qy * W + qx] < sb - 0.6f) continue;
-            float dist = sqrtf(xn * xn + sq(p.y - st->cam_h) + z * z);
+            float dist = sqrtf(sq(p.x + n * period_m(z)) + sq(p.y - st->cam_h) + z * z);
             float T = expf(-optical_depth(st->cam_h, p.y, dist));
             for (int y = cy - R; y <= cy + R; y++) {
                 if (y < 0 || y >= H) continue;
@@ -756,6 +870,7 @@ void post_glows(Frame *fr) {
                     if (fr->sep[i] < sb - 0.6f) continue;
                     float g = expf(-(sq(x + 0.5f - X) + sq(y + 0.5f - Y)) / (2 * sig * sig)) * T;
                     fr->rgb[i * 3] += E.x * g; fr->rgb[i * 3 + 1] += E.y * g; fr->rgb[i * 3 + 2] += E.z * g;
+                    if (g > 0.25f * T) fr->sep[i] = sb;          // the spot is seen at its own depth
                 }
             }
         }

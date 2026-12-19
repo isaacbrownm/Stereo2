@@ -22,6 +22,13 @@ void stereo_fit(float znear, float ratio, float period_frac, float fov_deg, floa
 // ------------------------------------------------------------------------------------------------------- report
 static FILE *REPORT;
 static int PROBLEMS;
+// every line said, kept for the machine-readable report
+typedef struct { char kind[12]; char *text; } Said;
+static Said *SAID;
+static int NSAID, CSAID;
+int report_count(void) { return NSAID; }
+const char *report_kind(int i) { return SAID[i].kind; }
+const char *report_text(int i) { return SAID[i].text; }
 void report_open(const char *path) { REPORT = path ? fopen(path, "w") : 0; PROBLEMS = 0; }
 void report_close(void) { if (REPORT) fclose(REPORT); REPORT = 0; }
 int report_problems(void) { return PROBLEMS; }
@@ -34,4 +41,7 @@ void say(const char *kind, const char *fmt, ...) {
     if (!strcmp(kind, "error") || !strcmp(kind, "warning")) PROBLEMS++;
     fprintf(stderr, "%-8s %s\n", kind, buf);
     if (REPORT) fprintf(REPORT, "%-8s %s\n", kind, buf);
+    if (NSAID == CSAID) SAID = realloc(SAID, sizeof(Said) * (CSAID = CSAID ? CSAID * 2 : 64));
+    snprintf(SAID[NSAID].kind, sizeof SAID[NSAID].kind, "%s", kind);
+    SAID[NSAID++].text = strdup(buf);
 }

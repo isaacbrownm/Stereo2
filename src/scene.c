@@ -58,6 +58,7 @@ static float num(const char *s, int *ok) {
     if (!strcasecmp(e, "cm")) v *= 0.01f;
     else if (!strcasecmp(e, "mm")) v *= 0.001f;
     else if (!strcasecmp(e, "km")) v *= 1000;
+    else if (!strcasecmp(e, "in") || !strcmp(e, "\"")) v *= 0.0254f;
     else if (!strcasecmp(e, "m") || !strcasecmp(e, "deg") || !strcasecmp(e, "%") || !*e) { if (*e == '%') v *= 0.01f; }
     else { if (ok) *ok = 0; return v; }
     if (ok) *ok = 1;
@@ -159,6 +160,8 @@ typedef struct {
     int W, H, spp, quality_set;
     float cam_h, fov, horizon;
     float period, depth;        // infinity's repeat (share of the width), near / far separation ratio
+    int period_set;
+    float disp_w, view, ipd;    // the display: picture width as shown, viewing distance, eye spacing (metres)
     float znear;                // nearest depth that must fuse (0: found)
     float zthing;               // the nearest thing
     int ground;
@@ -247,7 +250,19 @@ static void pass1(Line *L) {
     else if (!strcmp(w, "camera")) {
         ST.cam_h = getf(L, "height", ST.cam_h); ST.fov = getf(L, "fov", ST.fov); ST.horizon = getf(L, "horizon", ST.horizon);
     } else if (!strcmp(w, "stereo")) {
+        if (get(L, "period")) ST.period_set = 1;
         ST.period = getf(L, "period", ST.period); ST.depth = getf(L, "depth", ST.depth); ST.znear = getf(L, "near", ST.znear);
+        SC.dir.alloc = getf(L, "allocate", SC.dir.alloc); SC.dir.round = getf(L, "round", SC.dir.round);
+        SC.dir.gmax = getf(L, "round_max", SC.dir.gmax);
+        const char *dv = get(L, "director");
+        if (dv && (!strcasecmp(dv, "off") || !strcmp(dv, "0") || !strcasecmp(dv, "no"))) { SC.dir.alloc = 0; SC.dir.round = 0; }
+    } else if (!strcmp(w, "display")) {
+        // the picture as it will be seen: its width (or a screen's diagonal), and how far the eyes are from it
+        float d = getf(L, "diagonal", 0);
+        if (d > 0) ST.disp_w = d * 16 / sqrtf(16 * 16 + 9 * 9);     // a 16:9 screen the picture fills
+        ST.disp_w = getf(L, "width", ST.disp_w);
+        ST.view = getf(L, "distance", ST.view);
+        ST.ipd = getf(L, "eyes", ST.ipd);
     } else if (!strcmp(w, "ground")) {
         ST.ground = !(L->nplain && !strcasecmp(L->plain[0], "none"));
     } else if (is_thing(w)) {
@@ -342,7 +357,9 @@ static void place(Line *L, place_fn fn) {
         if (q.z - SC.st.z0 < 0.3f) { say("warning", "line %d: \"%s\" at %.1f m is nearer than the picture can show; left out", L->line, L->word, q.z); return; }
         int v0 = SC.nv, o0 = SC.nobj;
         LIGHTS_BEFORE = SC.nlight;
+        MB_GROUP = SC.dir.ngroup++;           // one placed thing: the director shapes it as one
         fn(L, q, seed + i * 7);
+        MB_GROUP = -1;
         if (n == 1) fit_thing(L, v0, o0, q);
     }
 }
@@ -499,7 +516,7 @@ static void fireflies(Line *L) {
 static void pass2(Line *L) {
     const char *w = L->word;
     LINE_NO = L->line;
-    if (!strcmp(w, "picture") || !strcmp(w, "quality") || !strcmp(w, "camera") || !strcmp(w, "stereo")) {
+    if (!strcmp(w, "picture") || !strcmp(w, "quality") || !strcmp(w, "camera") || !strcmp(w, "stereo") || !strcmp(w, "display")) {
         for (int i = 0; i < L->nkv; i++) L->used[i] = 1;   // read in pass 1
     } else if (!strcmp(w, "look") || !strcmp(w, "mood")) { /* applied before */ }
     else if (!strcmp(w, "sun")) {
@@ -540,6 +557,32 @@ static void pass2(Line *L) {
         K->saturation = getf(L, "saturation", K->saturation); K->warmth = getf(L, "warmth", K->warmth);
         K->bloom = getf(L, "bloom", K->bloom); K->punch = getf(L, "punch", K->punch); K->lamps = getf(L, "lamps", K->lamps);
         K->lift = getc_(L, "lift", K->lift); K->gain = getc_(L, "gain", K->gain);
+        K->grain = getf(L, "grain", K->grain);
+    } else if (!strcmp(w, "drift")) {
+        // the grade from the picture's left end to its right (a,b), and a pool of light on the middle copies; each
+        // kept small enough between neighbouring copies for the eyes to fuse them
+        Look *K = &SC.look;
+        float v[2], G = 0.5f * SC.st.W / SC.st.period_px;   // copies from the middle to an end
+        if (getv(L, "exposure", v, 2) == 2) { K->drift_ex[0] = v[0]; K->drift_ex[1] = v[1]; }
+        if (getv(L, "warmth", v, 2) == 2) { K->drift_warm[0] = v[0]; K->drift_warm[1] = v[1]; }
+        if (getv(L, "saturation", v, 2) == 2) { K->drift_sat[0] = v[0]; K->drift_sat[1] = v[1]; }
+        K->drift_spot = getf(L, "spot", K->drift_spot); K->drift_spot_w = getf(L, "spot_width", K->drift_spot_w > 0 ? K->drift_spot_w : 1.5f);
+        // the most the eyes take between neighbours: a quarter stop, 0.15 of warmth, 12% of saturation
+        float lim[3] = {0.25f, 0.15f, 0.12f}, *pr[3] = {K->drift_ex, K->drift_warm, K->drift_sat};
+        const char *nm[3] = {"exposure", "warmth", "saturation"};
+        for (int k = 0; k < 3; k++) {
+            float step = fabsf(pr[k][1] - pr[k][0]) / (2 * G);
+            if (step > lim[k]) {
+                float mid = 0.5f * (pr[k][0] + pr[k][1]), half = lim[k] * G;
+                pr[k][0] = mid - copysignf(half, pr[k][1] - pr[k][0]); pr[k][1] = mid + copysignf(half, pr[k][1] - pr[k][0]);
+                say("fixed", "line %d: drift %s changed %.2f between neighbouring copies; eased to %.2f so they still fuse", L->line, nm[k], step, lim[k]);
+            }
+        }
+        float spot_step = fabsf(K->drift_spot) * 0.61f / fmaxf(K->drift_spot_w, 0.1f);   // steepest slope of the pool
+        if (spot_step > 0.25f) {
+            K->drift_spot_w = fabsf(K->drift_spot) * 0.61f / 0.25f;
+            say("fixed", "line %d: the pool of light changed %.2f stops between neighbouring copies; widened to %.1f copies", L->line, spot_step, K->drift_spot_w);
+        }
     } else if (!strcmp(w, "exposure")) {
         if (L->nplain) SC.look.exposure = num(L->plain[0], 0);
     } else if (!strcmp(w, "ground")) {
@@ -596,6 +639,8 @@ static void pass2(Line *L) {
 }
 
 // ------------------------------------------------------------------------------------------------- the scene
+const char *SCENE_EXTRA[64];
+int SCENE_NEXTRA;
 int scene_load(const char *path, int W, int H, int quality_override, int *spp_out) {
     FILE *f = fopen(path, "r");
     if (!f) { say("error", "cannot open %s", path); return -1; }
@@ -614,11 +659,22 @@ int scene_load(const char *path, int W, int H, int quality_override, int *spp_ou
         if (parse_line(buf, &lines[nl])) { lines[nl].line = ln; nl++; }
     }
     fclose(f);
+    // lines given on the command line (--set): read after the file's, numbered on from its end
+    for (int i = 0; i < SCENE_NEXTRA; i++) {
+        ln++;
+        if (nl == cap) lines = realloc(lines, sizeof(Line) * (cap *= 2));
+        snprintf(buf, sizeof buf, "%s", SCENE_EXTRA[i]);
+        if (parse_line(buf, &lines[nl])) { lines[nl].line = ln; nl++; }
+    }
 
     scene_init();
+    SC.dir.alloc = 0.75f; SC.dir.round = 1; SC.dir.gmax = 5;
+    SC.look.drift_sat[0] = SC.look.drift_sat[1] = 1;
+    SC.look.grain = 1;
     memset(&ST, 0, sizeof ST);
     ST.W = 1920; ST.H = 1080; ST.spp = 32; ST.cam_h = 1.6f; ST.fov = 50; ST.horizon = 0.42f;
     ST.period = 1 / 7.5f; ST.depth = 0.8f; ST.zthing = 1e9f; ST.ground = 0;
+    ST.disp_w = 0.53f; ST.view = 0.6f; ST.ipd = 0.063f;     // a 24-inch screen at arm's length
     mood("golden");
     for (int i = 0; i < nl; i++) { LINE_NO = lines[i].line; pass1(&lines[i]); }
     if (W > 0 && H > 0) { ST.W = W; ST.H = H; }
@@ -637,7 +693,19 @@ int scene_load(const char *path, int W, int H, int quality_override, int *spp_ou
     float zground = ST.ground ? ST.cam_h * fpx / below : 1e9f;
     float znear = ST.znear > 0 ? ST.znear : fminf(zground, ST.zthing);
     if (znear > 1e8f) znear = 5;
+    // Infinity's separation is where the eyes look parallel: on the display it must be under the eyes' spacing, or they
+    // would have to turn outward, which few can.  Unless the scene sets the repeat, it is the widest that stays 8%
+    // under (about 58 mm), and never more than 1/7.5 of the picture.
+    SC.st.disp_w = ST.disp_w; SC.st.view = ST.view; SC.st.ipd = ST.ipd;
+    float safe = 0.92f * ST.ipd / ST.disp_w;
+    if (!ST.period_set) ST.period = fminf(1 / 7.5f, safe);
     stereo_fit(znear, ST.depth, ST.period, ST.fov, ST.horizon);
+    float mm = ST.disp_w * 1000 / ST.W;
+    say("note", "shown %.0f mm wide at %.0f mm: infinity's separation is %.0f mm, the nearest depth's %.0f mm (the eyes are %.0f mm apart)",
+        ST.disp_w * 1000, ST.view * 1000, SC.st.period_px * mm, sep_at(znear) * mm, ST.ipd * 1000);
+    if (SC.st.period_px * mm > ST.ipd * 1000)
+        say("warning", "infinity's separation (%.0f mm) is wider than the eyes (%.0f mm) on a display %.0f mm wide: the far depths cannot be fused there; set stereo period= smaller or display width= to where it will be seen",
+            SC.st.period_px * mm, ST.ipd * 1000, ST.disp_w * 1000);
     say("note", "the picture repeats every %.0f pixels at infinity; the nearest depth (%.1f m) repeats every %.0f",
         SC.st.period_px, znear, sep_at(znear));
     say("note", "a repeat is %.2f m wide at %.0f m, %.2f m at %.0f m and %.1f m at %.0f m: arrange things in depth, within that of x = 0",

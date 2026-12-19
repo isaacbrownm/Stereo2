@@ -6,3 +6,5 @@ out*
 *.png
 /stracer
 __pycache__/
+stereomaker
+stereocheck
