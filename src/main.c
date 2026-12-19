@@ -76,6 +76,18 @@ static void report_json(const char *path, const char *scene, const char *base, i
         fprintf(f, "  \"check\": {\"score\": %.1f, \"locked\": %.4f, \"flat\": %.4f, \"occluded\": %.4f, \"ambiguous\": %.4f, \"unmatched\": %.4f, \"agree_1px\": %.4f, \"agree_2px\": %.4f, \"median_error_px\": %.3f, \"bad_4px\": %.4f, \"twin_diff\": %.2f, \"diverge_deg\": %.2f, \"span_deg\": %.2f},\n",
                 CK_SCORE, CK_R.share[EYE_OK], CK_R.share[EYE_FLAT], CK_R.share[EYE_OCCLUDED], CK_R.share[EYE_AMBIGUOUS], CK_R.share[EYE_UNMATCHED],
                 CK_C.agree1, CK_C.agree2, CK_C.median_err, CK_C.bad4, CK_C.twin_diff, CK_K.diverge_deg, CK_K.span_deg);
+    const WStage *ws = scene_world();
+    if (ws) {
+        fprintf(f, "  \"world\": {\"eye\": [%.3f, %.3f, %.3f], \"face_deg\": %.1f, \"floor\": %.3f, \"scale\": %.4f, \"near_m\": %.3f, \"budget_used\": %.3f, \"view\": %d, \"tried\": %d, \"views\": [",
+                ws->eye.x, ws->eye.y, -ws->eye.z, fmodf(ws->yaw * 180 / PI + 360, 360), ws->floor, ws->scale, ws->znear, ws->spread, ws->pick + 1, ws->tried);
+        for (int k = 0; k < ws->nviews; k++)
+            fprintf(f, "%s{\"view\": %d, \"eye\": [%.3f, %.3f, %.3f], \"face_deg\": %.1f, \"score\": %.4f, \"near_m\": %.3f, \"budget_used\": %.3f}", k ? ", " : "", k + 1,
+                    ws->views[k].eye.x, ws->views[k].eye.y, -ws->views[k].eye.z, fmodf(ws->views[k].yaw * 180 / PI + 360, 360), ws->views[k].score, ws->views[k].znear, ws->views[k].spread);
+        fprintf(f, "]},\n");
+    }
+    float st_t, st_w, st_h, st_d, st_z;
+    if (scene_show(&st_t, &st_w, &st_h, &st_d, &st_z))
+        fprintf(f, "  \"show\": {\"turn_deg\": %.1f, \"size_m\": [%.3f, %.3f, %.3f], \"depth_m\": %.3f},\n", st_t, st_w, st_h, st_d, st_z);
     fprintf(f, "  \"files\": {\"picture\": \"%s.png\", \"depth\": \"%s_depth.png\", \"separation\": \"%s_sep.pfm\", \"report\": \"%s_report.txt\"},\n", base, base, base, base);
     fprintf(f, "  \"problems\": %d,\n  \"lines\": [", report_problems());
     for (int i = 0; i < report_count(); i++) {

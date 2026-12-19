@@ -11,7 +11,8 @@
 #include "sm.h"
 
 typedef struct {
-    int bw, bh, S;               // the depth buffer: the wedge's columns and the picture's rows, every S pixels
+    int bw, bh, S;               // the depth buffer: the wedge's columns and the picture's rows
+    float cell;                  // a cell's size in pixels
     float x0;                    // the picture column of its left edge
     float *z;                    // nearest depth per cell (0: nothing)
     unsigned char *back;         // that nearest surface faces away (the eye is inside something)
@@ -37,7 +38,7 @@ static void probe_tri(Probe *pb, const WView *v, V3 a, V3 b, V3 c) {
     float xmn = 1e30f, xmx = -1e30f, ymn = 1e30f, ymx = -1e30f;
     for (int i = 0; i < np; i++) {
         float X = v->W * 0.5f + v->f * poly[i].x / poly[i].z, Y = v->hrow - v->f * (poly[i].y - v->cam_h) / poly[i].z;
-        sx[i] = (X - pb->x0) / pb->S; sy[i] = Y / pb->S; iz[i] = 1 / poly[i].z;
+        sx[i] = (X - pb->x0) / pb->cell; sy[i] = Y / pb->cell; iz[i] = 1 / poly[i].z;
         xmn = fminf(xmn, sx[i]); xmx = fmaxf(xmx, sx[i]); ymn = fminf(ymn, sy[i]); ymx = fmaxf(ymx, sy[i]);
     }
     if (xmx < 0 || xmn > pb->bw || ymx < 0 || ymn > pb->bh) return;
@@ -68,8 +69,10 @@ static int cmpf(const void *a, const void *b) { float x = *(const float *)a, y =
 // what the wedge shows from the eye placed by X, and how good a stereogram it would make
 static View look_from(const Xf *X, const WView *v, int S) {
     Probe pb;
-    pb.S = S;
-    pb.bw = (int)(v->wedge / S) + 1; pb.bh = v->H / S + 1;
+    // cells of a fixed share of the picture (S per 960 columns), so a preview and the final picture choose alike
+    float cs = S * v->W / 960.0f;
+    pb.S = 1; pb.cell = cs;
+    pb.bw = (int)(v->wedge / cs) + 1; pb.bh = (int)(v->H / cs) + 1;
     pb.x0 = v->W * 0.5f - v->wedge * 0.5f;
     size_t n = (size_t)pb.bw * pb.bh;
     pb.z = calloc(n, sizeof(float)); pb.back = calloc(n, 1);
@@ -89,7 +92,7 @@ static View look_from(const Xf *X, const WView *v, int S) {
     qsort(zs, nz, sizeof(float), cmpf);
     r.znear = zs[nz * 3 / 100];
     // the depth budget it would use (u = 1 - z0/z, z0 a fifth of the nearest depth) and its depth edges
-    float z0 = 0.2f * r.znear, P = v->wedge / 0.9f;
+    float z0 = 0.2f * r.znear;
     size_t i5 = n * 5 / 100, i95 = n * 95 / 100;             // over all cells: open sky counts as infinity
     float u5 = i5 < (size_t)nz ? 1 - z0 / zs[i5] : 1, u95 = i95 < (size_t)nz ? 1 - z0 / zs[i95] : 1;
     r.spread = (u95 - u5) / 0.2f;
@@ -98,7 +101,7 @@ static View look_from(const Xf *X, const WView *v, int S) {
         for (int x = 0; x + 1 < pb.bw; x++) {
             float za = pb.z[y * pb.bw + x], zb = pb.z[y * pb.bw + x + 1];
             float ua = za > 0 ? 1 - z0 / za : 1, ub = zb > 0 ? 1 - z0 / zb : 1;
-            ne += fabsf(ua - ub) * P >= 0.5f;
+            ne += fabsf(ua - ub) >= 0.004f;                      // a step of about half a pixel at 1920 wide
         }
     r.edges = (float)ne / n;
     float cramp = fminf(1, r.znear / 1.2f);                  // a wall at arm's length leaves nothing to look into

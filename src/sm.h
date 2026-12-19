@@ -342,6 +342,8 @@ typedef struct {
 } WStage;
 // stage a world read by world_read: eye (model units) and yaw (NAN) found if not given; pick: which of the best views
 int world_stage(float scale, const V3 *eye_given, float yaw_given, int pick, const WView *v, WStage *out);
+const WStage *scene_world(void);         // the loaded scene's world staging, or 0
+int scene_show(float *turn_deg, float *w, float *h, float *d, float *zc);   // 1 if the scene shows one thing
 
 // ----------------------------------------------------------------------------------------------------- sky.c
 void sky_setup(void);

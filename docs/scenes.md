@@ -210,3 +210,13 @@ repeat and its row, and light is still computed in the scene as built:
   and every line of the report with its kind (`note`, `fixed`, `warning`, `error`).
 - `NAME_sep.pfm` holds the separation of every pixel as a float, to check the picture against
   (see [check.md](check.md)).
+- The JSON report's `check` section holds the machine eye's verdict on the finished picture: the fusion score, the
+  shares locked, flat, ambiguous and unmatched, and agreement with the depth meant. Every render checks itself
+  unless given `--no-check`.
+- With a `world`, the JSON report's `world` section gives the eye, the direction faced, the floor, the nearest depth,
+  the share of the depth budget used, and the stager's best distinct `views`. Each view's `eye` and `face_deg` can be
+  given back as `eye=` and `face=`. Staging does not depend on the picture's size, so a small `--preview` chooses the
+  same views as the final picture.
+- With a `show`, the `show` section gives the turn chosen, the size in metres and the depth it stands at.
+- A typical agent loop: render a small `--preview`, read `check.score` and the trouble regions, adjust with `--set`,
+  and render the final picture.

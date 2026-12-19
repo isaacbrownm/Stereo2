@@ -518,6 +518,9 @@ static void fireflies(Line *L) {
 }
 
 // ------------------------------------------------------------------------------------------------- the studio
+static WStage WS;               // the world's staging, when the scene has one
+static int WORLD_ON;
+const WStage *scene_world(void) { return WORLD_ON ? &WS : 0; }
 static struct { int on, line; char path[1200]; float turn, size, w, d, h, zc, zfloor; } SHOW;
 
 // a seamless sweep: the floor from near the camera, curving up into a wall behind the thing; joined across the repeat
@@ -544,6 +547,12 @@ static void studio_sweep(float z_start, float z_wall, float height, int mat) {
         prev[0] = a; prev[1] = b;
     }
     mb_end_object();
+}
+
+int scene_show(float *turn_deg, float *w, float *h, float *d, float *zc) {
+    if (!SHOW.on) return 0;
+    *turn_deg = SHOW.turn * 180 / PI; *w = SHOW.w; *h = SHOW.h; *d = SHOW.d; *zc = SHOW.zc;
+    return 1;
 }
 
 static void show_line(Line *L) {
@@ -763,8 +772,8 @@ int scene_load(const char *path, int W, int H, int quality_override, int *spp_ou
     float safe = 0.92f * ST.ipd / ST.disp_w;
     if (!ST.period_set) ST.period = fminf(1 / 7.5f, safe);
     // a whole world is staged first: where to stand and face, and the nearest depth its view shows
-    static WStage WS;
     int world = 0;
+    WORLD_ON = 0;
     for (int i = 0; i < nl && !world; i++)
         if (!strcmp(lines[i].word, "world")) {
             Line *L = &lines[i];
@@ -783,7 +792,7 @@ int scene_load(const char *path, int W, int H, int quality_override, int *spp_ou
             float yaw = get(L, "face") ? getf(L, "face", 0) * PI / 180 : NAN;
             WView v = {ST.W, ST.H, fpx, ST.horizon * ST.H, ST.cam_h, 0.9f * ST.period * ST.W};
             if (world_stage(getf(L, "scale", 1), ge ? &eye : 0, yaw, geti(L, "view", 1) - 1, &v, &WS) < 0) { say("error", "line %d: the world is empty", L->line); break; }
-            world = 1;
+            world = 1; WORLD_ON = 1;
             ST.zthing = fminf(ST.zthing, WS.znear);
             say("note", "line %d: world %.0f x %.0f x %.0f m; the floor at %.2f; %s at (%.2f, %.2f, %.2f) of the file, facing %.0f deg (of %d views tried): it shows from %.1f m, using %.0f%% of the depth budget",
                 L->line, WS.size.x * WS.scale, WS.size.y * WS.scale, WS.size.z * WS.scale, WS.floor, ge ? "standing" : "the best view stands",
