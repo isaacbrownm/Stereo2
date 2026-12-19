@@ -142,6 +142,6 @@ The remaining question is where to stand, and the stager answers it by search. S
 |---|---|---|---|
 | 1 (balustrade, blue curtains, vines) | 88 | 94% | 94% |
 | 2 (balustrade, red curtains) | 91 | 96% | 95% |
-| 3 (green curtains, the arcade beyond) | 92 | 95% | 93% |
-| by hand, facing the lion wall | 96 | 96% | 97% |
+| 3 (green curtains, the arcade beyond; since the stager became independent of picture size: hanging lamps, red curtains, vines, scoring 87 at 1920x1080 full quality) | 92 | 95% | 93% |
+| by hand, facing the lion wall | 96 (91 at 1920x1080 full quality) | 96% | 97% |
 | by hand, facing a wall 0.3 m away | 86 | 90% | 81% (the report warns that the view is cramped) |
