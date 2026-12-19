@@ -87,6 +87,41 @@ These span the whole repeat and join with their copies into one continuous struc
 | `fence` | `z=`, `height=`, `posts=` |
 | `ivy` | `at=x,y,z`, `width=`, `height=` |
 
+## A whole world
+
+```
+look day
+world file=Sponza/glTF/Sponza.gltf
+```
+
+`world FILE` uses a whole scene file (.gltf, .glb or .obj: an interior, a courtyard, a city, a landscape) as the
+world, unchanged, with its own materials. Where a placed `model` is one thing repeated, a world is joined across the
+repeat as terrain is. Every copy shows the same slice of the world straight ahead, about one repeat wide, cut along
+surfaces of constant copy coordinate. Those cuts are real surfaces in depth, seen the same way by both eyes, so they
+never break fusion the way the seams of strip stereograms do.
+
+| key | |
+|---|---|
+| `file=` | the scene file, relative to the scene |
+| `eye=x,y,z` | where the camera stands, in the file's own coordinates and units (y up). Leave it out to let the stager choose. |
+| `face=` | the direction faced, in degrees about the vertical. Leave it out to let the stager choose. |
+| `view=N` | of the stager's best distinct views (listed in the report, best first), the Nth (default 1) |
+| `scale=` | metres per unit of the file (default 1) |
+| `material=` | one material for all of it, replacing the file's own |
+
+**The stager.** It finds the floor (the level with the most upward-facing area) and stands `camera height=` above
+it. From 49 places and 16 directions, it renders a small depth buffer of what the repeat's slice would show. It
+scores each view by how much of the depth budget the view would use and how many depth edges it holds. A view loses
+points when something stands within about a metre of the eyes, and is all but ruled out when the eyes are inside a
+wall or column (most of what they see faces away).
+
+The report lists the best distinct views as `world view=N: eye=... face=...` lines with their scores, so a program
+can choose among them or copy one into `eye=` and `face=` to adjust it. The nearest depth of the chosen view sets
+the stereo fit. Anything nearer than three quarters of that depth is cut away, and the report says so.
+
+On Sponza (262k triangles, 69 images), unchanged, the stager's first three views score 88, 91 and 92 on the machine
+eye at 960x540 draft: higher than the hand-built examples. Staging takes about 3 s.
+
 ## Scatters
 
 Scatters fill a band of depth: `from=`, `to=` (metres), plus `density=` and `seed=`. They thin out with distance in step with the repeat, so every band stays equally readable.

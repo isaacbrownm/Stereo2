@@ -80,7 +80,8 @@ stereogram, and none of them closes the loop with a machine that fuses the resul
 | Fusion grain: a grain fixed to the surfaces where the finished picture is too flat to lock on, the same in every copy | built; on by default; A/B below |
 | Twin averaging across one object's copies when their separations agree within half a pixel (water, fine foliage) | built |
 | Drift: exposure, warmth and saturation changing across copies, eased to steps that still fuse | built |
-| Auto-staging of imported models; window stereograms; Cornsweet depth edges; cross-eyed mode; agent schema | next, in that order |
+| World mode: any scene file used whole and unchanged, staged automatically (where to stand and face), cut into its repeat along surfaces both eyes see the same way | built; Sponza unchanged scores 88–92 |
+| Studio staging of single imported models; Cornsweet depth edges; cross-eyed mode; agent schema | next, in that order |
 
 ### The director, measured
 
@@ -122,3 +123,24 @@ The fusion grain, measured by the self-check (960×540, draft), off → on:
 
 Agreement with the intended depth rises and wrong depths fall. So the grain helps the picture lock where it should,
 and does not just lock it somewhere. It reads as a faint film grain, at most about 3 grey levels either way.
+
+### Worlds: the window stereogram, without its broken seams
+
+Window (strip) stereograms show any scene by giving each strip the view from a camera shifted along. Next to each seam,
+though, a band up to a fifth of a strip wide has its twin in the wrong view. There, depth is broken, which the
+readability rule forbids.
+
+World mode gets the same "any scene" reach from the shear instead. The world is cut along surfaces of constant copy
+coordinate, so each copy is a slice of it, and the cut moves with depth exactly as a twin does. Both eyes see the
+same cut surfaces, so every pixel has a true twin.
+
+The remaining question is where to stand, and the stager answers it by search. Sponza, unchanged, with nothing but
+`look day` and the file:
+
+| view | score | locked | within 1 px of the depth meant |
+|---|---|---|---|
+| 1 (balustrade, blue curtains, vines) | 88 | 94% | 94% |
+| 2 (balustrade, red curtains) | 91 | 96% | 95% |
+| 3 (green curtains, the arcade beyond) | 92 | 95% | 93% |
+| by hand, facing the lion wall | 96 | 96% | 97% |
+| by hand, facing a wall 0.3 m away | 86 | 90% | 81% (the report warns that the view is cramped) |

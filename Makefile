@@ -2,7 +2,7 @@ CC ?= gcc
 CFLAGS ?= -O2 -march=native -fopenmp -Wall -Wno-unused-function
 LIBS = -lz -lm
 SRC = src/noise.c src/mesh.c src/materials.c src/sky.c src/render.c src/post.c src/png.c src/stereo.c \
-      src/assets_nature.c src/assets_built.c src/import.c src/scene.c src/director.c src/eye.c
+      src/assets_nature.c src/assets_built.c src/import.c src/scene.c src/director.c src/world.c src/eye.c
 
 all: stereomaker stereocheck
 

@@ -1246,10 +1246,9 @@ static int import_gltf(Model *M, char *err, int errn) {
 }
 
 // ------------------------------------------------------------------------------------------------------ setting down
-int import_model(const char *path, V3 base, float size, float rot_y, int mat_override, char *err, int errn) {
-    char dummy[8];
-    if (!err || errn <= 0) { err = dummy; errn = sizeof dummy; }
-    err[0] = 0;
+// ------------------------------------------------------------------------------------------------- read, emit, report
+// read a model file into M, in the scene's hand (normals and tangents filled); 0, or -1 with err set (M freed)
+static int model_read(Model *M_, const char *path, int mat_override, char *err, int errn) {
     if (!path || !*path) { snprintf(err, errn, "no model file named"); return -1; }
     Model M;
     memset(&M, 0, sizeof M);
@@ -1284,54 +1283,83 @@ int import_model(const char *path, V3 base, float size, float rot_y, int mat_ove
     }
     for (int t = 0; t < M.nt; t++) { int s = M.t[t * 3 + 1]; M.t[t * 3 + 1] = M.t[t * 3 + 2]; M.t[t * 3 + 2] = s; }
 
-    // its bounds (of the vertices its triangles use), size and place
-    V3 mn = vs(1e30f), mx = vs(-1e30f);
-    char *used = calloc((size_t)M.nv, 1);
-    for (int i = 0; i < M.nt * 3; i++) {
-        used[M.t[i]] = 1;
-        V3 p = M.v[M.t[i]].p;
-        mn = v3(fminf(mn.x, p.x), fminf(mn.y, p.y), fminf(mn.z, p.z));
-        mx = v3(fmaxf(mx.x, p.x), fmaxf(mx.y, p.y), fmaxf(mx.z, p.z));
-    }
-    float big = fmaxf(mx.x - mn.x, fmaxf(mx.y - mn.y, mx.z - mn.z));
-    if (!(big > 0) || !(big < 1e30f)) {
-        snprintf(err, errn, "the model '%s' has no extent", path);
-        free(used); free(M.v); free(M.t); free(M.tm);
-        return -1;
-    }
-    float k = size > 0 ? size / big : 1;
-    V3 c = v3(0.5f * (mn.x + mx.x), mn.y, 0.5f * (mn.z + mx.z));
-    float turn = rot_y;
-    Xf X = xf_mul(xf_trs(base, turn, k), xf_trs(neg(c), 0, 1));
+    *M_ = M;
+    return 0;
+}
 
-    mb_begin_object(M.base, 0);
-    Object *o = &SC.obj[SC.nobj - 1];
-    o->pos = base; o->rot = turn; o->scale = 1;           // (object-space detail in metres)
-    mb_set_xf(X);
-    int *map = malloc(sizeof(int) * (M.nv + 1)), t0 = SC.nt;
-    for (int i = 0; i < M.nv; i++) {
-        MV *w = &M.v[i];
-        map[i] = used[i] ? mb_vert(w->p, w->n, w->u, w->v) : -1;
-        if (map[i] < 0) continue;
-        if (M.colors && w->hasc) vert_color(map[i], vclamp0(w->col));
-        if (M.tangents && w->hast) {
-            // the tangent as placed, and the side of the placed normal its bitangent is on
-            V3 tw = xf_v(&X, w->t), bw = xf_v(&X, w->b), nw = SC.vert[map[i]].n;
-            tw = sub(tw, scl(nw, dot(nw, tw)));
-            if (dot(tw, tw) > 1e-24f) vert_tangent(map[i], norm(tw), dot(cross(nw, tw), bw) >= 0 ? 1 : -1);
-        }
+static void model_free(Model *M) { free(M->v); free(M->t); free(M->tm); M->v = 0; M->t = M->tm = 0; }
+
+// one vertex of the model, placed by X, into the scene
+static int emit_vert(const Model *M, const MV *w, const Xf *X) {
+    int vi = mb_vert(w->p, w->n, w->u, w->v);
+    if (M->colors && w->hasc) vert_color(vi, vclamp0(w->col));
+    if (M->tangents && w->hast) {
+        // the tangent as placed, and the side of the placed normal its bitangent is on
+        V3 tw = xf_v(X, w->t), bw = xf_v(X, w->b), nw = SC.vert[vi].n;
+        tw = sub(tw, scl(nw, dot(nw, tw)));
+        if (dot(tw, tw) > 1e-24f) vert_tangent(vi, norm(tw), dot(cross(nw, tw), bw) >= 0 ? 1 : -1);
     }
-    for (int t = 0; t < M.nt; t++) {
-        int mt = M.over >= 0 ? M.over : M.tm[t];
+    return vi;
+}
+
+static MV mv_mix(const MV *a, const MV *b, float t) {
+    MV m = *a;
+    m.p = lerp3(a->p, b->p, t); m.n = lerp3(a->n, b->n, t); m.t = lerp3(a->t, b->t, t); m.b = lerp3(a->b, b->b, t);
+    m.col = lerp3(a->col, b->col, t); m.u = a->u + (b->u - a->u) * t; m.v = a->v + (b->v - a->v) * t;
+    if (dot(m.n, m.n) > 1e-20f) m.n = norm(m.n);
+    m.hast = a->hast && b->hast; m.hasc = a->hasc && b->hasc;
+    return m;
+}
+
+// the model's triangles into the scene as one object placed by X; with zclip > 0, cut at the plane z = zclip (what
+// is nearer is left out).  Returns the triangles added.
+static int model_emit(const Model *M, Xf X, int oflags, float zclip) {
+    char *used = calloc((size_t)M->nv, 1);
+    for (int i = 0; i < M->nt * 3; i++) used[M->t[i]] = 1;
+    mb_begin_object(M->base, oflags);
+    Object *o = &SC.obj[SC.nobj - 1];
+    o->pos = xf_p(&X, vs(0)); o->rot = 0; o->scale = 1;    // (object-space detail in metres)
+    mb_set_xf(X);
+    int *map = malloc(sizeof(int) * (M->nv + 1)), t0 = SC.nt;
+    float *zw = zclip > 0 ? malloc(sizeof(float) * (M->nv + 1)) : 0;
+    for (int i = 0; i < M->nv; i++) {
+        map[i] = -1;
+        if (zw) zw[i] = xf_p(&X, M->v[i].p).z;
+        if (!used[i] || (zw && zw[i] < zclip)) continue;
+        map[i] = emit_vert(M, &M->v[i], &X);
+    }
+    for (int t = 0; t < M->nt; t++) {
+        int mt = M->over >= 0 ? M->over : M->tm[t];
         mb_material(mt);
         // a glowing image is mostly dark: it still casts shadows (a plain glow does not; render.c decides that)
         mb_flags(SC.mat[mt].tex_e >= 0 && SC.mat[mt].pat == PAT_IMAGE ? ST_F_SHADOW : 0);
-        mb_tri(map[M.t[t * 3]], map[M.t[t * 3 + 1]], map[M.t[t * 3 + 2]]);
+        const int *q = M->t + t * 3;
+        if (!zw || (zw[q[0]] >= zclip && zw[q[1]] >= zclip && zw[q[2]] >= zclip)) {
+            if (map[q[0]] >= 0 && map[q[1]] >= 0 && map[q[2]] >= 0) mb_tri(map[q[0]], map[q[1]], map[q[2]]);
+            continue;
+        }
+        if (zw[q[0]] < zclip && zw[q[1]] < zclip && zw[q[2]] < zclip) continue;
+        // cut at the near plane: the kept polygon (3 or 4 corners), as a fan
+        int poly[4], np = 0;
+        for (int e = 0; e < 3; e++) {
+            int i0 = q[e], i1 = q[(e + 1) % 3];
+            float d0 = zw[i0] - zclip, d1 = zw[i1] - zclip;
+            if (d0 >= 0) poly[np++] = map[i0];
+            if ((d0 >= 0) != (d1 >= 0) && np < 4) {
+                MV m = mv_mix(&M->v[i0], &M->v[i1], d0 / (d0 - d1));
+                poly[np++] = emit_vert(M, &m, &X);
+            }
+        }
+        for (int k = 1; k + 1 < np; k++) mb_tri(poly[0], poly[k], poly[k + 1]);
     }
     mb_flags(0);
     mb_end_object();
-    int n = SC.nt - t0;
+    free(used); free(map); free(zw);
+    return SC.nt - t0;
+}
 
+static void model_report(const Model *M_) {
+    const Model M = *M_;
     // what came in, and what was left out
     if (M.nimg || M.maps) {
         static const char *NAMES[] = {"colour", "normal", "metal-roughness", "emission", "occlusion", "cut-outs",
@@ -1353,9 +1381,59 @@ int import_model(const char *path, V3 base, float size, float rot_y, int mat_ove
     if (M.lights) say("note", "model %s: %d light(s) of its own (KHR_lights_punctual) left out", M.base, M.lights);
     if (M.extn[0]) say("note", "model %s: material features left out: %s", M.base, M.extn);
     if (M.other) say("warning", "model %s: %d part(s) or triangle(s) that could not be read left out", M.base, M.other);
+}
+
+int import_model(const char *path, V3 base, float size, float rot_y, int mat_override, char *err, int errn) {
+    char dummy[8];
+    if (!err || errn <= 0) { err = dummy; errn = sizeof dummy; }
+    err[0] = 0;
+    Model M;
+    if (model_read(&M, path, mat_override, err, errn) < 0) return -1;
+    // its bounds (of the vertices its triangles use), size and place
+    V3 mn = vs(1e30f), mx = vs(-1e30f);
+    for (int i = 0; i < M.nt * 3; i++) {
+        V3 p = M.v[M.t[i]].p;
+        mn = v3(fminf(mn.x, p.x), fminf(mn.y, p.y), fminf(mn.z, p.z));
+        mx = v3(fmaxf(mx.x, p.x), fmaxf(mx.y, p.y), fmaxf(mx.z, p.z));
+    }
+    float big = fmaxf(mx.x - mn.x, fmaxf(mx.y - mn.y, mx.z - mn.z));
+    if (!(big > 0) || !(big < 1e30f)) {
+        snprintf(err, errn, "the model '%s' has no extent", path);
+        model_free(&M);
+        return -1;
+    }
+    float k = size > 0 ? size / big : 1;
+    V3 c = v3(0.5f * (mn.x + mx.x), mn.y, 0.5f * (mn.z + mx.z));
+    Xf X = xf_mul(xf_trs(base, rot_y, k), xf_trs(neg(c), 0, 1));
+    int n = model_emit(&M, X, 0, -1);
+    SC.obj[SC.nobj - 1].pos = base; SC.obj[SC.nobj - 1].rot = rot_y;
+    model_report(&M);
     snprintf(err, errn, "%s: %d triangles, %.2f x %.2f x %.2f m (w x h x d, before the turn)", M.base, n,
              (mx.x - mn.x) * k, (mx.y - mn.y) * k, (mx.z - mn.z) * k);
     say("note", "model %s", err);
-    free(used); free(map); free(M.v); free(M.t); free(M.tm);
+    model_free(&M);
+    return n;
+}
+
+// ------------------------------------------------------------------------------------------------- a whole world
+// A scene file used whole (an interior, a city, a landscape): read once, looked at by the stager (world.c) to choose
+// where the camera stands and how deep the picture must reach, then cut at the near plane and joined across the repeat.
+static Model WM;
+static int WM_open;
+int world_read(const char *path, int mat_override, char *err, int errn) {
+    if (WM_open) model_free(&WM);
+    WM_open = 0;
+    if (model_read(&WM, path, mat_override, err, errn) < 0) return -1;
+    WM_open = 1;
+    return WM.nt;
+}
+int world_ntri(void) { return WM_open ? WM.nt : 0; }
+void world_tri(int t, V3 *a, V3 *b, V3 *c) { *a = WM.v[WM.t[t * 3]].p; *b = WM.v[WM.t[t * 3 + 1]].p; *c = WM.v[WM.t[t * 3 + 2]].p; }
+int world_emit(Xf X, float zclip) {
+    if (!WM_open) return 0;
+    int n = model_emit(&WM, X, OBJ_JOIN, zclip);
+    model_report(&WM);
+    model_free(&WM);
+    WM_open = 0;
     return n;
 }

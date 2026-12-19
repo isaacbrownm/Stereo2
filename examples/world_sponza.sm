@@ -1,0 +1,6 @@
+# A whole scene file as the world, unchanged: Crytek Sponza (Khronos glTF sample models, CC BY 3.0).
+# Get it from github.com/KhronosGroup/glTF-Sample-Models (2.0/Sponza/glTF) and put the folder beside this file.
+# The stager chooses where to stand and which way to face; the report lists its best views (use view=2, 3, ...),
+# or set eye=x,y,z and face=degrees yourself.
+look day
+world file=Sponza/glTF/Sponza.gltf

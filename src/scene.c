@@ -610,6 +610,7 @@ static void pass2(Line *L) {
     else if (!strcmp(w, "lantern")) place(L, p_lantern);
     else if (!strcmp(w, "lamp")) place(L, p_lamp);
     else if (!strcmp(w, "model")) place(L, p_model);
+    else if (!strcmp(w, "world")) { get(L, "file"); get(L, "eye"); get(L, "face"); get(L, "scale"); get(L, "view"); get(L, "material"); get(L, "color"); get(L, "colour"); }
     else if (!strcmp(w, "sphere") || !strcmp(w, "box") || !strcmp(w, "cylinder") || !strcmp(w, "cone")) place(L, p_shape);
     else if (!strcmp(w, "wall")) {
         const char *s = get(L, "style");
@@ -691,15 +692,55 @@ int scene_load(const char *path, int W, int H, int quality_override, int *spp_ou
     float fpx = ST.W / (2 * tanf(ST.fov * PI / 360));
     float below = (1 - ST.horizon) * ST.H;
     float zground = ST.ground ? ST.cam_h * fpx / below : 1e9f;
-    float znear = ST.znear > 0 ? ST.znear : fminf(zground, ST.zthing);
-    if (znear > 1e8f) znear = 5;
     // Infinity's separation is where the eyes look parallel: on the display it must be under the eyes' spacing, or they
     // would have to turn outward, which few can.  Unless the scene sets the repeat, it is the widest that stays 8%
     // under (about 58 mm), and never more than 1/7.5 of the picture.
     SC.st.disp_w = ST.disp_w; SC.st.view = ST.view; SC.st.ipd = ST.ipd;
     float safe = 0.92f * ST.ipd / ST.disp_w;
     if (!ST.period_set) ST.period = fminf(1 / 7.5f, safe);
+    // a whole world is staged first: where to stand and face, and the nearest depth its view shows
+    static WStage WS;
+    int world = 0;
+    for (int i = 0; i < nl && !world; i++)
+        if (!strcmp(lines[i].word, "world")) {
+            Line *L = &lines[i];
+            LINE_NO = L->line;
+            const char *f = get(L, "file");
+            if (!f && L->nplain) f = L->plain[0];
+            if (!f) { say("error", "line %d: world needs file=path (a .gltf, .glb or .obj scene)", L->line); break; }
+            char path[1200], err[256] = "";
+            if (f[0] == '/') snprintf(path, sizeof path, "%s", f); else snprintf(path, sizeof path, "%s%s", FILE_DIR, f);
+            int mo = get(L, "material") || get(L, "color") || get(L, "colour") ? getmat(L, "plastic") : -1;
+            if (world_read(path, mo, err, sizeof err) < 0) { say("error", "line %d: %s", L->line, err); break; }
+            float e[3];
+            V3 eye;
+            int ge = getv(L, "eye", e, 3) == 3;
+            if (ge) eye = v3(e[0], e[1], -e[2]);                // (the file's hand: z toward the viewer)
+            float yaw = get(L, "face") ? getf(L, "face", 0) * PI / 180 : NAN;
+            WView v = {ST.W, ST.H, fpx, ST.horizon * ST.H, ST.cam_h, 0.9f * ST.period * ST.W};
+            if (world_stage(getf(L, "scale", 1), ge ? &eye : 0, yaw, geti(L, "view", 1) - 1, &v, &WS) < 0) { say("error", "line %d: the world is empty", L->line); break; }
+            world = 1;
+            ST.zthing = fminf(ST.zthing, WS.znear);
+            say("note", "line %d: world %.0f x %.0f x %.0f m; the floor at %.2f; %s at (%.2f, %.2f, %.2f) of the file, facing %.0f deg (of %d views tried): it shows from %.1f m, using %.0f%% of the depth budget",
+                L->line, WS.size.x * WS.scale, WS.size.y * WS.scale, WS.size.z * WS.scale, WS.floor, ge ? "standing" : "the best view stands",
+                WS.eye.x, WS.eye.y, -WS.eye.z, WS.yaw * 180 / PI, WS.tried, WS.znear, 100 * fminf(WS.spread, 1));
+            for (int k = 0; k < WS.nviews && WS.nviews > 1; k++)
+                say("note", "world view=%d%s: eye=%.2f,%.2f,%.2f face=%.0f (score %.3f, from %.1f m, %.0f%% of the depth budget)", k + 1,
+                    k == WS.pick ? " (used)" : "", WS.views[k].eye.x, WS.views[k].eye.y, -WS.views[k].eye.z,
+                    fmodf(WS.views[k].yaw * 180 / PI + 360, 360), WS.views[k].score, WS.views[k].znear, 100 * fminf(WS.views[k].spread, 1));
+            if (WS.znear < 1)
+                say("warning", "line %d: the view meets something %.1f m away: it is cut away nearer than %.1f m and the rest is cramped; stand further back or face elsewhere",
+                    L->line, WS.znear, 0.75f * WS.znear);
+        }
+    float znear = ST.znear > 0 ? ST.znear : fminf(zground, ST.zthing);
+    if (znear > 1e8f) znear = 5;
     stereo_fit(znear, ST.depth, ST.period, ST.fov, ST.horizon);
+    if (world) {
+        // nearer than three quarters of the nearest depth fused is cut away (it would be too near to fuse)
+        float zc = fmaxf(0.75f * znear, 2 * SC.st.z0);
+        int n = world_emit(WS.X, zc);
+        say("note", "world: %d triangles, joined across the repeat; what is nearer than %.1f m is cut away", n, zc);
+    }
     float mm = ST.disp_w * 1000 / ST.W;
     say("note", "shown %.0f mm wide at %.0f mm: infinity's separation is %.0f mm, the nearest depth's %.0f mm (the eyes are %.0f mm apart)",
         ST.disp_w * 1000, ST.view * 1000, SC.st.period_px * mm, sep_at(znear) * mm, ST.ipd * 1000);

@@ -325,6 +325,22 @@ void vert_color(int vi, V3 c);
 // metres (<= 0: the file's own units), its front (+z in the file) toward the viewer, turned by rot_y about y.
 // mat_override >= 0: that material for all of it.  Returns its triangles, or -1 with the reason in err.
 int import_model(const char *path, V3 base, float size, float rot_y, int mat_override, char *err, int errn);
+// a whole scene file as the world (import.c reads and adds it, world.c stages it)
+int world_read(const char *path, int mat_override, char *err, int errn);   // triangles, or -1
+int world_ntri(void);
+void world_tri(int t, V3 *a, V3 *b, V3 *c);       // model space (the scene's hand)
+int world_emit(Xf X, float zclip);                // into the scene, joined across the repeat, cut at z = zclip
+typedef struct { int W, H; float f, hrow, cam_h, wedge; } WView;     // the picture, and the wedge one copy shows (px)
+#define WORLD_VIEWS 5
+typedef struct { V3 eye; float yaw, score, znear, spread; } WorldView;
+typedef struct {
+    Xf X; V3 eye, size; float yaw, floor, scale;  // eye in model units; yaw (radians) and scale of the placement
+    float znear, score, spread, edges, back;      // what the chosen view shows
+    int tried, nviews, pick;
+    WorldView views[WORLD_VIEWS];                 // the best distinct views, best first (pick: the one used)
+} WStage;
+// stage a world read by world_read: eye (model units) and yaw (NAN) found if not given; pick: which of the best views
+int world_stage(float scale, const V3 *eye_given, float yaw_given, int pick, const WView *v, WStage *out);
 
 // ----------------------------------------------------------------------------------------------------- sky.c
 void sky_setup(void);
