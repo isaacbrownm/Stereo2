@@ -1,0 +1,18 @@
+# Starry village: cypresses in front, a village on rolling hills, a deep twilight sky full of stars.
+picture 1920 1080
+quality good
+look storybook
+camera height=2.5 fov=60 horizon=0.5
+sky stars=1 milky=0.8 moon=1 clouds=0.5 cover=0.35
+
+ground meadow hills=1.2 bumps=0.06
+grass from=4 to=14 height=0.35
+flowers color=yellow from=4 to=12 density=0.6
+tree species=cypress at=-0.3,10 height=6
+bush at=0.55,9 size=0.7
+house at=0,24 style=village seed=3 lit=1
+house at=1.8,30 style=stone seed=7 lit=1
+tree species=oak at=-1.5,36 height=8
+forest species=cypress from=45 to=70 height=10 density=0.5
+hills distance=140
+fireflies from=5 to=16 count=8 color=gold brightness=0.5

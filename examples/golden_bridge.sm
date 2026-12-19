@@ -1,0 +1,22 @@
+# Golden bridge: late sun behind tall pines, light shafts in the haze, an arched stone bridge over still water
+# with lily pads.
+picture 1920 1080
+quality good
+look golden
+camera height=1.7 fov=55 horizon=0.4
+sun azimuth=170 elevation=8
+fog haze=5 height=20 shafts=1
+
+water level=-0.1 from=9 to=60
+ground meadow hills=0.4 bumps=0.05
+
+grass from=4 to=9 height=0.25 density=1.2
+ferns from=5 to=9
+reeds from=7.5 to=12 density=2
+lilies from=10 to=24 density=1.2
+tree species=tall_pine at=0,9 height=18
+tree species=tall_pine at=0.75,15 height=22
+bridge z=26 height=2.8 width=3 arches=1 style=stone
+lilies from=28 to=55 density=0.8
+forest species=tall_pine from=62 to=95 height=24 density=1.2
+mountains distance=700 snow=0.3

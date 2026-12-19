@@ -1,0 +1,21 @@
+# Night village: a mossy retaining wall, cottages with warm windows on the terrace above, a lantern and fireflies,
+# the moon and the stars.
+picture 1920 1080
+quality good
+look night
+camera height=2.3 fov=60 horizon=0.36
+stereo period=1/6
+sky moon=1 stars=1 milky=0.6 clouds=0.25
+
+ground meadow hills=0.15 bumps=0.04 terrace=8.4,1.2
+grass from=5 to=7.9 height=0.3
+flowers color=white from=5 to=7.6 density=0.8
+wall z=8 height=1.45 thick=0.7 stones=3 style=mossy
+lantern at=0.4,6.3 height=0.45 brightness=3
+grass from=9 to=30 height=0.35 density=0.5
+bush at=1.0,12 size=0.9
+house at=0,24 style=village seed=4 lit=1
+house at=2.2,30 style=cottage seed=9 lit=1
+tree species=oak at=-1.6,40 height=10
+forest species=pine from=55 to=90 height=15 density=0.8
+fireflies from=5 to=20 count=20 brightness=0.7

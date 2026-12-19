@@ -1,0 +1,26 @@
+# Golden forest: late sun behind the trees, light shafts through the haze, a lake beyond the meadow.
+picture 1920 1080
+quality good
+look golden
+sun azimuth=165 elevation=7
+fog haze=3.5 height=25
+
+water level=-0.1 from=34 to=70
+ground meadow hills=0.8 bumps=0.05
+
+grass from=4.5 to=34 height=0.35
+flowers color=white from=4.5 to=20
+flowers color=yellow from=4.5 to=20 density=0.7
+ferns from=6 to=18
+rocks from=5 to=30
+lilies from=34 to=60
+
+tree species=tall_pine at=0,11 height=18
+tree species=birch at=-0.9,17 height=9
+tree species=oak at=1.2,24 height=11
+tree species=cypress at=-1,29 height=9
+bush at=0.6,14 size=1.2
+bush at=0,7.5 size=0.9
+bushes from=12 to=30 density=0.6
+forest species=pine from=72 to=110 height=14 density=1.5
+mountains distance=700 snow=0.5
